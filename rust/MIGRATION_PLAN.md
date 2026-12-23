@@ -23,14 +23,14 @@ O guia de build atual usa CMake e Ninja. A configuração padrão do CMake reque
 
 ## Incremento implementado
 
-`rust/hex-util` é o primeiro crate Rust isolado. Ele reproduz a ordem de bytes do utilitário hexadecimal original para entradas válidas e converte erros de entrada em `Result`. Ainda não substitui os chamadores C++ nem participa do binário principal.
+O workspace contém dois crates isolados: `rust/hex-util` (conversões hexadecimais verificadas, com prefix semantics compatível no helper de arrays) e `rust/bitfield` (máscaras, extração/inserção signed e unsigned, e load/store LE/BE). Os 16 testes Rust reproduzem os vetores de `src/tests/common/bit_field.cpp`; formatação, Clippy, testes e `cargo check` do target Windows/MSVC passam localmente. Os crates ainda não substituem chamadores C++ nem participam do binário principal.
 
-O workflow `.github/workflows/rust-ci.yml` executa formatação, Clippy, testes e release build em `windows-latest`, com `x86_64-pc-windows-msvc`. Essa CI valida apenas o workspace Rust. O build CMake do emulador completo continua sendo outro pipeline, ainda não configurado neste derivado.
+O workflow `.github/workflows/rust-ci.yml` executa formatação, Clippy, testes e release build em `windows-latest`, com `x86_64-pc-windows-msvc`; a execução `51227153643` passou. Foi adicionado `.github/workflows/windows-baseline.yml`, que fixa LLVM 23.1.7 e CMake 4.5.0 por SHA-256 e usa o instalador Vulkan upstream. Sua primeira execução manual, `51227166699`, está em andamento; ainda não há resultado do build CMake completo. A CI Rust, por si só, valida apenas o workspace Cargo.
 
 ## Sequência recomendada
 
-1. **Base Windows e paridade:** manter uma referência compilável do upstream para Windows/MSVC; catalogar APIs, testes, licenças e dependências; criar CI separada para CMake e Rust.
-2. **Utilitários puros:** portar hexadecimal, bits, intervalos, UUID e estruturas sem dependências de plataforma. Criar vetores de compatibilidade e testes diferenciais antes de trocar chamadas.
+1. **Base Windows e paridade:** validar a execução do workflow CMake baseline para Windows/MSVC ABI; corrigir bloqueios de toolchain e dependências até a referência completa compilar.
+2. **Utilitários puros:** hexadecimal e bitfields têm crates iniciais, ainda sem integração; prosseguir com intervalos, UUID e estruturas sem dependências de plataforma. Criar testes diferenciais executados contra o baseline antes de trocar chamadas.
 3. **Bibliotecas comuns:** migrar tipos, hashing, containers, serialização, filesystem e sincronização em crates pequenos. Introduzir wrappers C ABI enquanto módulos C++ ainda dependem desses serviços.
 4. **Núcleo de emulação:** migrar carregadores, formatos de arquivo, temporização, memória e crypto com testes de regressão. Manter integração mista C++/Rust até os consumidores também mudarem.
 5. **CPU e recompilação:** avaliar Dynarmic, decoder e JIT separadamente. Medir compatibilidade e desempenho no alvo Windows x64; não remover o caminho original antes de equivalência comprovada.
@@ -61,6 +61,6 @@ Ambiente confirmado: Rust estável 1.100.1, com `rustfmt`, Clippy, Rust Analyzer
 
 Ferramentas adicionais instaladas (`cargo install --list`): `cargo-audit` 0.23.0, `cargo-deny` 0.22.3, `cargo-machete` 0.10.1 e `cargo-outdated` 0.20.0. `cargo-machete` não encontrou dependências não utilizadas; `cargo-audit` examinou o lockfile atual sem relatar vulnerabilidades; `cargo-outdated` informou que as dependências estão atualizadas. O workspace atual não tem dependências externas de terceiros. `cargo-deny` está instalado, mas ainda não foi executado: falta uma política `deny.toml` definida para o projeto.
 
-Opcionais não instalados: `cargo-geiger`, `cargo-nextest`, Miri, `cargo-fuzz`, `cargo-mutants`, `cargo-llvm-cov` e `cargo-criterion`/Criterion. Não foram instalados porque o primeiro crate tem apenas oito testes unitários simples, não há dependências externas, harness de fuzzing, mutantes-alvo ou benchmarks definidos; `cargo test` padrão já valida o crate. Miri também requer toolchain nightly, enquanto o alvo estável/MSVC é a validação ativa. Reavaliar cada ferramenta quando surgirem crates de maior risco, testes diferenciais, cobertura ou metas de desempenho; essa ausência limita as análises especializadas, não os checks já executados.
+Opcionais não instalados: `cargo-geiger`, `cargo-nextest`, Miri, `cargo-fuzz`, `cargo-mutants`, `cargo-llvm-cov` e `cargo-criterion`/Criterion. Os dois crates atuais somam 16 testes unitários e não têm dependências externas, harness de fuzzing, mutantes-alvo ou benchmarks definidos; `cargo test` padrão cobre os vetores atuais. Miri também requer toolchain nightly, enquanto o alvo estável/MSVC é a validação ativa. Reavaliar cada ferramenta quando surgirem crates de maior risco, testes diferenciais, cobertura ou metas de desempenho; essa ausência limita as análises especializadas, não os checks já executados.
 
 Nenhuma dessas verificações valida o executável original C++/CMake: a CI vigente cobre somente o workspace Rust. Também não foram instaladas ferramentas opcionais de profiling/ASan/UBSan ou bindgen/cbindgen para Windows; serão escolhidas quando a etapa de FFI, perfilamento ou testes de memória estiver arquitetada e suportada pelo ambiente-alvo.

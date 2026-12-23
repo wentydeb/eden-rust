@@ -1,0 +1,9 @@
+[package]
+name = "eden-bitfield"
+version = "0.1.0"
+edition = "2024"
+license = "BSD-3-Clause AND GPL-2.0-or-later"
+description = "Rust bitfield operations ported from Eden common.bit"
+
+[lib]
+path = "src/lib.rs"
