@@ -30,6 +30,13 @@ name = "eden-hex-util"
 version = "0.1.0"
 
 [[package]]
+name = "eden-multi-level-page-table"
+version = "0.1.0"
+dependencies = [
+ "eden-sparse-large-vector",
+]
+
+[[package]]
 name = "eden-overflow"
 version = "0.1.0"
 

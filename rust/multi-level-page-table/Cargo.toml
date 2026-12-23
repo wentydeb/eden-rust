@@ -1,0 +1,9 @@
+[package]
+name = "eden-multi-level-page-table"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "Sparse multi-level page table backing for Eden"
+
+[dependencies]
+eden-sparse-large-vector = { path = "../sparse-large-vector" }
