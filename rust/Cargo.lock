@@ -17,3 +17,7 @@ version = "0.1.0"
 [[package]]
 name = "eden-range-map"
 version = "0.1.0"
+
+[[package]]
+name = "eden-uuid"
+version = "0.1.0"

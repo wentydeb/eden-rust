@@ -1,0 +1,9 @@
+[package]
+name = "eden-uuid"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+description = "Rust port of Eden's common UUID utilities"
+
+[lib]
+path = "src/lib.rs"
