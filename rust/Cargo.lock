@@ -34,6 +34,7 @@ name = "eden-memory-manager"
 version = "0.1.0"
 dependencies = [
  "eden-multi-level-page-table",
+ "eden-range-map",
  "eden-sparse-large-vector",
 ]
 

@@ -6,11 +6,15 @@
 //! Incremental Rust port of the page-mapping core of Eden's video MemoryManager.
 //!
 //! This crate models packed free/reserved/mapped entry state, sparse small- and
-//! big-page backing tables, and GPU-to-CPU translation. Device-memory access,
-//! rasterizer callbacks, PTE kind tracking, and block-copy/cache operations are
-//! deliberately outside this first mapping-core checkpoint.
+//! big-page backing tables, GPU-to-CPU translation, and PTE kind tracking.
+//! Device-memory access, rasterizer callbacks, and block-copy/cache operations
+//! remain outside this incremental mapping-core port.
+
+pub mod pte_kind;
+pub use pte_kind::PteKind;
 
 use eden_multi_level_page_table::{MultiLevelPageTable, MultiLevelPageTableError};
+use eden_range_map::{InvalidRange, RangeMap};
 use eden_sparse_large_vector::{SparseLargeVector, SparseVectorError};
 use std::fmt;
 
@@ -35,6 +39,7 @@ pub enum MemoryManagerError {
     EntryOutOfRange,
     Sparse(SparseVectorError),
     MultiLevel(MultiLevelPageTableError),
+    KindMap(InvalidRange),
 }
 
 impl fmt::Display for MemoryManagerError {
@@ -48,6 +53,7 @@ impl fmt::Display for MemoryManagerError {
             Self::EntryOutOfRange => write!(f, "GPU page-table entry is out of range"),
             Self::Sparse(error) => write!(f, "sparse GPU table operation failed: {error}"),
             Self::MultiLevel(error) => write!(f, "multi-level GPU table operation failed: {error}"),
+            Self::KindMap(error) => write!(f, "GPU page-kind range update failed: {error}"),
         }
     }
 }
@@ -63,6 +69,12 @@ impl From<SparseVectorError> for MemoryManagerError {
 impl From<MultiLevelPageTableError> for MemoryManagerError {
     fn from(value: MultiLevelPageTableError) -> Self {
         Self::MultiLevel(value)
+    }
+}
+
+impl From<InvalidRange> for MemoryManagerError {
+    fn from(value: InvalidRange) -> Self {
+        Self::KindMap(value)
     }
 }
 
@@ -82,6 +94,7 @@ pub struct MemoryManager {
     big_page_table: SparseLargeVector<u32>,
     entries: Vec<u64>,
     big_entries: Vec<u64>,
+    kind_map: RangeMap<PteKind>,
 }
 
 impl MemoryManager {
@@ -152,6 +165,7 @@ impl MemoryManager {
             big_page_table,
             entries: vec![0; state_word_count],
             big_entries: vec![0; big_state_word_count],
+            kind_map: RangeMap::new(PteKind::INVALID),
         })
     }
 
@@ -161,6 +175,24 @@ impl MemoryManager {
         gpu_address: u64,
         device_address: u64,
         size: usize,
+        big_pages: bool,
+    ) -> Result<(), MemoryManagerError> {
+        self.map_with_kind(
+            gpu_address,
+            device_address,
+            size,
+            PteKind::INVALID,
+            big_pages,
+        )
+    }
+
+    /// Map pages and assign the C++ `PTEKind` to the half-open GPU interval.
+    pub fn map_with_kind(
+        &mut self,
+        gpu_address: u64,
+        device_address: u64,
+        size: usize,
+        kind: PteKind,
         big_pages: bool,
     ) -> Result<(), MemoryManagerError> {
         self.validate_region(gpu_address, size, big_pages)?;
@@ -193,6 +225,8 @@ impl MemoryManager {
             }
             offset += step;
         }
+        self.kind_map
+            .map_range(gpu_address, gpu_address + size as u64, kind)?;
         Ok(())
     }
 
@@ -217,6 +251,8 @@ impl MemoryManager {
             self.set_entry(gpu_address + offset, big_pages, EntryType::Reserved)?;
             offset += step;
         }
+        self.kind_map
+            .map_range(gpu_address, gpu_address + size as u64, PteKind::INVALID)?;
         Ok(())
     }
 
@@ -239,6 +275,8 @@ impl MemoryManager {
             }
             offset += self.big_page_size;
         }
+        self.kind_map
+            .map_range(gpu_address, gpu_address + size as u64, PteKind::INVALID)?;
         Ok(())
     }
 
@@ -269,6 +307,87 @@ impl MemoryManager {
             return None;
         }
         self.get_entry(gpu_address, big_page)
+    }
+
+    /// Return the `PTEKind` assigned to a GPU address, or `INVALID` outside
+    /// mapped intervals, matching the C++ `GetPageKind` contract.
+    pub fn get_page_kind(&self, gpu_address: u64) -> PteKind {
+        self.kind_map.get_value_at(gpu_address)
+    }
+
+    /// Check whether every byte in a GPU interval is mapped. A free big-page
+    /// entry falls back to small-page metadata; a reserved big page does not.
+    pub fn is_fully_mapped_range(&self, gpu_address: u64, size: usize) -> bool {
+        let Some(end) = gpu_address.checked_add(size as u64) else {
+            return false;
+        };
+        if end > self.address_space_size {
+            return false;
+        }
+        let mut current = gpu_address;
+        while current < end {
+            let big_end = (((current >> self.big_page_bits) + 1) << self.big_page_bits).min(end);
+            match self.get_entry(current, true) {
+                Some(EntryType::Mapped) => current = big_end,
+                Some(EntryType::Reserved) | None => return false,
+                Some(EntryType::Free) => {
+                    if self.page_bits == self.big_page_bits {
+                        return false;
+                    }
+                    while current < big_end {
+                        if self.get_entry(current, false) != Some(EntryType::Mapped) {
+                            return false;
+                        }
+                        current =
+                            (((current >> self.page_bits) + 1) << self.page_bits).min(big_end);
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    /// Check whether the GPU interval maps to one contiguous device-address
+    /// interval, following the C++ big-page-first and small-page fallback path.
+    pub fn is_continuous_range(&self, gpu_address: u64, size: usize) -> bool {
+        let Some(end) = gpu_address.checked_add(size as u64) else {
+            return false;
+        };
+        if end > self.address_space_size {
+            return false;
+        }
+        let mut current = gpu_address;
+        let mut expected_cpu = None;
+        while current < end {
+            let big_end = (((current >> self.big_page_bits) + 1) << self.big_page_bits).min(end);
+            match self.get_entry(current, true) {
+                Some(EntryType::Mapped) => {
+                    if !continuous_segment(self, current, big_end - current, &mut expected_cpu) {
+                        return false;
+                    }
+                    current = big_end;
+                }
+                Some(EntryType::Reserved) | None => return false,
+                Some(EntryType::Free) => {
+                    if self.page_bits == self.big_page_bits {
+                        return false;
+                    }
+                    while current < big_end {
+                        if self.get_entry(current, false) != Some(EntryType::Mapped) {
+                            return false;
+                        }
+                        let page_end =
+                            (((current >> self.page_bits) + 1) << self.page_bits).min(big_end);
+                        if !continuous_segment(self, current, page_end - current, &mut expected_cpu)
+                        {
+                            return false;
+                        }
+                        current = page_end;
+                    }
+                }
+            }
+        }
+        true
     }
 
     pub const fn address_space_bits(&self) -> usize {
@@ -353,9 +472,25 @@ impl MemoryManager {
     }
 }
 
+fn continuous_segment(
+    manager: &MemoryManager,
+    gpu_address: u64,
+    size: u64,
+    expected_cpu: &mut Option<u64>,
+) -> bool {
+    let Some(cpu_address) = manager.gpu_to_cpu_address(gpu_address) else {
+        return false;
+    };
+    if expected_cpu.is_some_and(|expected| expected != cpu_address) {
+        return false;
+    }
+    *expected_cpu = Some(cpu_address.wrapping_add(size));
+    true
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{EntryType, MemoryManager, MemoryManagerError};
+    use super::{EntryType, MemoryManager, MemoryManagerError, PteKind};
 
     fn manager() -> MemoryManager {
         // 32 + 12 - 38 = 6 first-level bits, matching the C++ geometry formula.
@@ -372,11 +507,36 @@ mod tests {
     }
 
     #[test]
+    fn range_queries_distinguish_full_mapping_from_physical_contiguity() {
+        let mut manager = manager();
+        manager.map(0x4000, 0x10_0000, 0x2000, false).unwrap();
+        manager.map(0x6000, 0x50_0000, 0x1000, false).unwrap();
+        assert!(manager.is_fully_mapped_range(0x4000, 0x3000));
+        assert!(manager.is_continuous_range(0x4000, 0x2000));
+        assert!(!manager.is_continuous_range(0x4000, 0x3000));
+        assert!(!manager.is_fully_mapped_range(0x4000, 0x4000));
+        assert!(manager.is_fully_mapped_range(0x4000, 0));
+    }
+
+    #[test]
     fn big_page_mapping_takes_precedence_over_small_mapping() {
         let mut manager = manager();
         manager.map(0x1_0000, 0x20_0000, 0x1_0000, true).unwrap();
         manager.map(0x1_0000, 0x50_0000, 0x1000, false).unwrap();
         assert_eq!(manager.gpu_to_cpu_address(0x1_2345), Some(0x20_2345));
+    }
+
+    #[test]
+    fn pte_kind_tracks_half_open_ranges_and_unmap_restores_invalid() {
+        let mut manager = manager();
+        manager
+            .map_with_kind(0x1_0000, 0x80_0000, 0x1000, PteKind::Z16, false)
+            .unwrap();
+        assert_eq!(manager.get_page_kind(0x1_0000), PteKind::Z16);
+        assert_eq!(manager.get_page_kind(0x1_0fff), PteKind::Z16);
+        assert_eq!(manager.get_page_kind(0x1_1000), PteKind::INVALID);
+        manager.unmap(0x1_0000, 0x1_0000).unwrap();
+        assert_eq!(manager.get_page_kind(0x1_0000), PteKind::INVALID);
     }
 
     #[test]
@@ -388,6 +548,8 @@ mod tests {
             Some(EntryType::Reserved)
         );
         assert_eq!(manager.gpu_to_cpu_address(0x2_1000), None);
+        assert!(!manager.is_fully_mapped_range(0x2_1000, 0x1000));
+        assert!(!manager.is_continuous_range(0x2_1000, 0x1000));
         manager.map(0x2_0000, 0x30_0000, 0x1_0000, false).unwrap();
         assert_eq!(manager.gpu_to_cpu_address(0x2_1000), Some(0x30_1000));
         manager.unmap(0x2_0000, 0x1_0000).unwrap();

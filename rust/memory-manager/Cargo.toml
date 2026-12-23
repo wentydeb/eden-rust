@@ -8,3 +8,4 @@ description = "Rust mapping and GPU-to-CPU translation core for Eden"
 [dependencies]
 eden-multi-level-page-table = { path = "../multi-level-page-table" }
 eden-sparse-large-vector = { path = "../sparse-large-vector" }
+eden-range-map = { path = "../range-map" }
