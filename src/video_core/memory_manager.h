@@ -18,6 +18,9 @@
 #include "video_core/cache_types.h"
 #include "video_core/host1x/gpu_device_memory_manager.h"
 #include "video_core/pte_kind.h"
+#ifdef EDEN_RUST_MEMORY_MANAGER
+#include "video_core/rust_memory_manager_ffi.h"
+#endif
 
 import common.memory;
 import common.range;
@@ -202,6 +205,9 @@ private:
 
     std::vector<u64> entries;
     std::vector<u64> big_entries;
+#ifdef EDEN_RUST_MEMORY_MANAGER
+    EdenRustMemoryManager* rust_memory_manager{};
+#endif
 
     GPUVAddr PageTableOp(GPUVAddr gpu_addr, [[maybe_unused]] DAddr dev_addr, size_t size, PTEKind kind, EntryType entry_type);
     GPUVAddr BigPageTableOp(GPUVAddr gpu_addr, [[maybe_unused]] DAddr dev_addr, size_t size, PTEKind kind, EntryType entry_type);

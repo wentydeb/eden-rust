@@ -1,0 +1,12 @@
+[package]
+name = "eden-memory-manager-ffi"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "C ABI bridge for Eden's incremental Rust MemoryManager integration"
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+eden-memory-manager = { path = "../memory-manager" }

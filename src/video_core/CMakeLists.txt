@@ -408,6 +408,31 @@ if (ENABLE_OPENGL)
     )
 endif()
 
+if (MSVC AND ARCHITECTURE_x86_64)
+    find_program(EDEN_CARGO_EXECUTABLE cargo REQUIRED)
+    set(EDEN_RUST_MM_MANIFEST "${PROJECT_SOURCE_DIR}/rust/Cargo.toml")
+    set(EDEN_RUST_MM_LIBRARY "${PROJECT_SOURCE_DIR}/rust/target/x86_64-pc-windows-msvc/release/eden_memory_manager_ffi.lib")
+    file(GLOB_RECURSE EDEN_RUST_MM_SOURCES CONFIGURE_DEPENDS
+        "${PROJECT_SOURCE_DIR}/rust/memory-manager-ffi/*.rs"
+        "${PROJECT_SOURCE_DIR}/rust/memory-manager/*.rs"
+        "${PROJECT_SOURCE_DIR}/rust/multi-level-page-table/*.rs"
+        "${PROJECT_SOURCE_DIR}/rust/range-map/*.rs"
+        "${PROJECT_SOURCE_DIR}/rust/sparse-large-vector/*.rs")
+    add_custom_command(
+        OUTPUT "${EDEN_RUST_MM_LIBRARY}"
+        COMMAND "${EDEN_CARGO_EXECUTABLE}" build --manifest-path "${EDEN_RUST_MM_MANIFEST}"
+            --package eden-memory-manager-ffi --release --target x86_64-pc-windows-msvc
+        WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
+        DEPENDS ${EDEN_RUST_MM_SOURCES} "${EDEN_RUST_MM_MANIFEST}" "${PROJECT_SOURCE_DIR}/rust/Cargo.lock"
+        VERBATIM)
+    add_custom_target(eden_rust_memory_manager_build DEPENDS "${EDEN_RUST_MM_LIBRARY}")
+    add_library(eden_rust_memory_manager STATIC IMPORTED GLOBAL)
+    set_target_properties(eden_rust_memory_manager PROPERTIES IMPORTED_LOCATION "${EDEN_RUST_MM_LIBRARY}")
+    add_dependencies(video_core eden_rust_memory_manager_build)
+    target_compile_definitions(video_core PUBLIC EDEN_RUST_MEMORY_MANAGER=1)
+    target_link_libraries(video_core PRIVATE eden_rust_memory_manager bcrypt ws2_32 userenv advapi32 ntdll ole32 shell32 user32 dbghelp oleaut32 winmm)
+endif()
+
 target_link_libraries(video_core PUBLIC common)
 target_link_libraries(video_core PUBLIC shader_recompiler stb bc_decoder gpu_logging)
 

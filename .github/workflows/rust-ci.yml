@@ -34,3 +34,14 @@ jobs:
 
       - name: Build release for Windows x64 MSVC
         run: cargo +stable build --manifest-path rust/Cargo.toml --workspace --release --target x86_64-pc-windows-msvc
+
+      - name: Build MemoryManager smoke-test executable
+        run: cargo +stable build --manifest-path rust/Cargo.toml -p eden-memory-manager --example memory_manager_smoke --release --target x86_64-pc-windows-msvc
+
+      - name: Upload Rust MemoryManager smoke-test executable
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: eden-rust-memory-manager-smoke-windows-x64-${{ github.sha }}
+          path: rust/target/x86_64-pc-windows-msvc/release/examples/memory_manager_smoke.exe
+          if-no-files-found: error
+          retention-days: 14

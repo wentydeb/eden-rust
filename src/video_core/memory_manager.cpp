@@ -50,13 +50,21 @@ MemoryManager::MemoryManager(VideoCore::Host& system_, MaxwellDeviceMemoryManage
     big_entries.resize(big_page_table_size / 32, 0);
     big_page_continuous.resize(big_page_table_size / continuous_bits, 0);
     entries.resize(page_table_size / 32, 0);
+#ifdef EDEN_RUST_MEMORY_MANAGER
+    rust_memory_manager = eden_rust_mm_create(address_space_bits, big_page_bits, page_bits);
+    ASSERT(rust_memory_manager != nullptr);
+#endif
 }
 
 MemoryManager::MemoryManager(VideoCore::Host& system_, u64 address_space_bits_, GPUVAddr split_address_, u64 big_page_bits_, u64 page_bits_)
     : MemoryManager(system_, system_.Host1x().MemoryManager(), address_space_bits_, split_address_, big_page_bits_, page_bits_)
 {}
 
-MemoryManager::~MemoryManager() = default;
+MemoryManager::~MemoryManager() {
+#ifdef EDEN_RUST_MEMORY_MANAGER
+    eden_rust_mm_destroy(rust_memory_manager);
+#endif
+}
 
 MemoryManager::EntryType MemoryManager::GetEntry(size_t position, bool is_big_page) const {
     if (is_big_page) {
@@ -176,15 +184,23 @@ void MemoryManager::BindRasterizer(VideoCore::RasterizerInterface* rasterizer_) 
 }
 
 GPUVAddr MemoryManager::Map(GPUVAddr gpu_addr, DAddr dev_addr, std::size_t size, PTEKind kind, bool is_big_pages) {
-    if (is_big_pages)
-        return BigPageTableOp(gpu_addr, dev_addr, size, kind, EntryType::Mapped);
-    return PageTableOp(gpu_addr, dev_addr, size, kind, EntryType::Mapped);
+    const GPUVAddr result = is_big_pages
+                                ? BigPageTableOp(gpu_addr, dev_addr, size, kind, EntryType::Mapped)
+                                : PageTableOp(gpu_addr, dev_addr, size, kind, EntryType::Mapped);
+#ifdef EDEN_RUST_MEMORY_MANAGER
+    ASSERT(eden_rust_mm_map(rust_memory_manager, gpu_addr, dev_addr, size, is_big_pages) != 0);
+#endif
+    return result;
 }
 
 GPUVAddr MemoryManager::MapSparse(GPUVAddr gpu_addr, std::size_t size, bool is_big_pages) {
-    if (is_big_pages)
-        return BigPageTableOp(gpu_addr, 0, size, PTEKind::INVALID, EntryType::Reserved);
-    return PageTableOp(gpu_addr, 0, size, PTEKind::INVALID, EntryType::Reserved);
+    const GPUVAddr result = is_big_pages
+                                ? BigPageTableOp(gpu_addr, 0, size, PTEKind::INVALID, EntryType::Reserved)
+                                : PageTableOp(gpu_addr, 0, size, PTEKind::INVALID, EntryType::Reserved);
+#ifdef EDEN_RUST_MEMORY_MANAGER
+    ASSERT(eden_rust_mm_map_sparse(rust_memory_manager, gpu_addr, size, is_big_pages) != 0);
+#endif
+    return result;
 }
 
 void MemoryManager::Unmap(GPUVAddr gpu_addr, std::size_t size) {
@@ -200,9 +216,19 @@ void MemoryManager::Unmap(GPUVAddr gpu_addr, std::size_t size) {
 
     BigPageTableOp(gpu_addr, 0, size, PTEKind::INVALID, EntryType::Free);
     PageTableOp(gpu_addr, 0, size, PTEKind::INVALID, EntryType::Free);
+#ifdef EDEN_RUST_MEMORY_MANAGER
+    ASSERT(eden_rust_mm_unmap(rust_memory_manager, gpu_addr, size) != 0);
+#endif
 }
 
 std::optional<DAddr> MemoryManager::GpuToCpuAddress(GPUVAddr gpu_addr) const {
+#ifdef EDEN_RUST_MEMORY_MANAGER
+    DAddr device_address{};
+    if (eden_rust_mm_gpu_to_cpu(rust_memory_manager, gpu_addr, &device_address) == 0) {
+        return std::nullopt;
+    }
+    return device_address;
+#else
     if (!IsWithinGPUAddressRange(gpu_addr)) [[unlikely]] {
         return std::nullopt;
     }
@@ -214,6 +240,7 @@ std::optional<DAddr> MemoryManager::GpuToCpuAddress(GPUVAddr gpu_addr) const {
     }
     const DAddr dev_addr_base = DAddr(big_page_table_dev[PageEntryIndex(gpu_addr, true)]) << cpu_page_bits;
     return dev_addr_base + (gpu_addr & big_page_mask);
+#endif
 }
 
 std::optional<DAddr> MemoryManager::GpuToCpuAddress(GPUVAddr addr, std::size_t size) const {

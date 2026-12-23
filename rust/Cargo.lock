@@ -39,6 +39,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "eden-memory-manager-ffi"
+version = "0.1.0"
+dependencies = [
+ "eden-memory-manager",
+]
+
+[[package]]
 name = "eden-multi-level-page-table"
 version = "0.1.0"
 dependencies = [

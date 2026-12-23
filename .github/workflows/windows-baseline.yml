@@ -68,6 +68,13 @@ jobs:
           if (-not $env:VULKAN_SDK) { throw 'VULKAN_SDK was not configured by the SDK installer' }
           if (-not (Test-Path (Join-Path $env:VULKAN_SDK 'Include\vulkan\vulkan.h'))) { throw 'Vulkan headers are missing' }
 
+      - name: Install Rust stable for the C++/Rust MemoryManager integration
+        shell: pwsh
+        run: |
+          rustup toolchain install stable --profile minimal --target x86_64-pc-windows-msvc
+          rustup default stable
+          cargo --version
+
       - name: Configure Eden Release
         shell: pwsh
         run: >-
@@ -87,3 +94,11 @@ jobs:
           $exe = Join-Path $PWD 'build\bin\eden.exe'
           if (-not (Test-Path $exe)) { throw "Expected Eden executable was not produced: $exe" }
           Get-Item $exe | Format-List FullName,Length,LastWriteTime
+
+      - name: Upload hybrid Eden Windows x64 build for testing
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: eden-windows-x64-rust-memory-manager-${{ github.sha }}
+          path: build/bin/
+          if-no-files-found: error
+          retention-days: 14

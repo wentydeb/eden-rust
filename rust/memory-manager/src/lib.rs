@@ -256,24 +256,24 @@ impl MemoryManager {
         Ok(())
     }
 
-    /// Mark both big- and small-page metadata free for an aligned region.
+    /// Mark big-page and small-page metadata free at their respective strides,
+    /// matching the C++ `BigPageTableOp` and `PageTableOp` loops.
     pub fn unmap(&mut self, gpu_address: u64, size: usize) -> Result<(), MemoryManagerError> {
         if size == 0 {
             return Ok(());
         }
-        self.validate_region(gpu_address, size, true)?;
+        self.validate_region(gpu_address, size, false)?;
         let mut offset = 0_u64;
         while offset < size as u64 {
-            let gpu = gpu_address + offset;
-            self.set_entry(gpu, true, EntryType::Free)?;
-            if self.page_bits != self.big_page_bits {
-                let mut small_offset = 0_u64;
-                while small_offset < self.big_page_size {
-                    self.set_entry(gpu + small_offset, false, EntryType::Free)?;
-                    small_offset += self.page_size;
-                }
-            }
+            self.set_entry(gpu_address + offset, true, EntryType::Free)?;
             offset += self.big_page_size;
+        }
+        if self.page_bits != self.big_page_bits {
+            let mut small_offset = 0_u64;
+            while small_offset < size as u64 {
+                self.set_entry(gpu_address + small_offset, false, EntryType::Free)?;
+                small_offset += self.page_size;
+            }
         }
         self.kind_map
             .map_range(gpu_address, gpu_address + size as u64, PteKind::INVALID)?;
@@ -771,6 +771,18 @@ mod tests {
         manager.unmap(0x2_0000, 0x1_0000).unwrap();
         assert_eq!(manager.entry_type(0x2_1000, true), Some(EntryType::Free));
         assert_eq!(manager.entry_type(0x2_f000, false), Some(EntryType::Free));
+    }
+
+    #[test]
+    fn partial_small_page_unmap_matches_cpp_table_operation_strides() {
+        let mut manager = manager();
+        manager.map(0x2_0000, 0x30_0000, 0x1_0000, false).unwrap();
+        manager.unmap(0x2_1000, 0x1000).unwrap();
+        assert_eq!(manager.entry_type(0x2_0000, true), Some(EntryType::Free));
+        assert_eq!(manager.entry_type(0x2_0000, false), Some(EntryType::Mapped));
+        assert_eq!(manager.entry_type(0x2_1000, false), Some(EntryType::Free));
+        assert_eq!(manager.gpu_to_cpu_address(0x2_0000), Some(0x30_0000));
+        assert_eq!(manager.gpu_to_cpu_address(0x2_1000), None);
     }
 
     #[test]
