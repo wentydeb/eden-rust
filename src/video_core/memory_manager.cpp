@@ -24,14 +24,62 @@ import common.memory;
 namespace Tegra {
 using Tegra::Memory::GuestMemoryFlags;
 
+#ifdef EDEN_RUST_MEMORY_MANAGER
+struct EdenRustMemoryBackendContext {
+    MaxwellDeviceMemoryManager* memory;
+    VideoCore::RasterizerInterface* rasterizer;
+};
+
+extern "C" void EdenRustFlushCallback(void* opaque, std::uint64_t address,
+                                      std::size_t size, std::uint32_t cache_type) {
+    auto& context = *static_cast<EdenRustMemoryBackendContext*>(opaque);
+    context.rasterizer->FlushRegion(address, size,
+                                    static_cast<VideoCommon::CacheType>(cache_type));
+}
+
+extern "C" void EdenRustInvalidateCallback(void* opaque, std::uint64_t address,
+                                           std::size_t size, std::uint32_t cache_type) {
+    auto& context = *static_cast<EdenRustMemoryBackendContext*>(opaque);
+    context.rasterizer->InvalidateRegion(address, size,
+                                         static_cast<VideoCommon::CacheType>(cache_type));
+}
+
+extern "C" void EdenRustReadPhysicalCallback(void* opaque, std::uint64_t address,
+                                              std::uint8_t* destination, std::size_t size) {
+    auto& context = *static_cast<EdenRustMemoryBackendContext*>(opaque);
+    if (const auto* span = context.memory->GetSpan(address, size)) {
+        std::memcpy(destination, span, size);
+    } else {
+        context.memory->ReadBlockUnsafe(address, destination, size);
+    }
+}
+
+extern "C" void EdenRustWritePhysicalCallback(void* opaque, std::uint64_t address,
+                                               const std::uint8_t* source, std::size_t size) {
+    auto& context = *static_cast<EdenRustMemoryBackendContext*>(opaque);
+    if (auto* span = context.memory->GetSpan(address, size)) {
+        std::memcpy(span, source, size);
+    } else {
+        context.memory->WriteBlockUnsafe(address, source, size);
+    }
+}
+#endif
+
 std::atomic<size_t> MemoryManager::unique_identifier_generator{};
 
 MemoryManager::MemoryManager(VideoCore::Host& system_, MaxwellDeviceMemoryManager& memory_, u64 address_space_bits_, GPUVAddr split_address_, u64 big_page_bits_, u64 page_bits_)
     : system{system_}, memory{memory_}, address_space_bits{address_space_bits_}
     , split_address{split_address_}, page_bits{page_bits_}, big_page_bits{big_page_bits_}
+#ifndef EDEN_RUST_MEMORY_MANAGER
     , entries{}, big_entries{}
+#endif
+#ifndef EDEN_RUST_MEMORY_MANAGER
     , page_table{address_space_bits, address_space_bits + page_bits - 38, page_bits != big_page_bits ? page_bits : 0}
-    , kind_map{PTEKind::INVALID}, unique_identifier{unique_identifier_generator.fetch_add(1, std::memory_order_acq_rel)}
+#endif
+#ifndef EDEN_RUST_MEMORY_MANAGER
+    , kind_map{PTEKind::INVALID}
+#endif
+    , unique_identifier{unique_identifier_generator.fetch_add(1, std::memory_order_acq_rel)}
     , accumulator{}
 {
     address_space_size = 1ULL << address_space_bits;
@@ -46,10 +94,14 @@ MemoryManager::MemoryManager(VideoCore::Host& system_, MaxwellDeviceMemoryManage
     page_table_mask = page_table_size - 1;
     big_page_table_mask = big_page_table_size - 1;
 
+#ifndef EDEN_RUST_MEMORY_MANAGER
     big_page_table_dev.ResizeAndClear(big_page_table_size);
+#endif
+#ifndef EDEN_RUST_MEMORY_MANAGER
     big_entries.resize(big_page_table_size / 32, 0);
     big_page_continuous.resize(big_page_table_size / continuous_bits, 0);
     entries.resize(page_table_size / 32, 0);
+#endif
 #ifdef EDEN_RUST_MEMORY_MANAGER
     rust_memory_manager = eden_rust_mm_create(address_space_bits, big_page_bits, page_bits);
     ASSERT(rust_memory_manager != nullptr);
@@ -70,24 +122,28 @@ MemoryManager::EntryType MemoryManager::GetEntry(size_t position, bool is_big_pa
 #ifdef EDEN_RUST_MEMORY_MANAGER
     const auto rust_entry = eden_rust_mm_entry_type(rust_memory_manager, position,
                                                     static_cast<std::uint8_t>(is_big_page));
-    if (rust_entry <= static_cast<std::uint8_t>(EntryType::Mapped)) {
-        return static_cast<EntryType>(rust_entry);
-    }
-#endif
+    ASSERT(rust_entry <= static_cast<std::uint8_t>(EntryType::Mapped));
+    return static_cast<EntryType>(rust_entry);
+#else
     if (is_big_page) {
         position = position >> big_page_bits;
         const u64 entry_mask = big_entries[position / 32];
         const size_t sub_index = position % 32;
         return static_cast<EntryType>((entry_mask >> (2 * sub_index)) & 0x03ULL);
-    } else {
-        position = position >> page_bits;
-        const u64 entry_mask = entries[position / 32];
-        const size_t sub_index = position % 32;
-        return static_cast<EntryType>((entry_mask >> (2 * sub_index)) & 0x03ULL);
     }
+    position = position >> page_bits;
+    const u64 entry_mask = entries[position / 32];
+    const size_t sub_index = position % 32;
+    return static_cast<EntryType>((entry_mask >> (2 * sub_index)) & 0x03ULL);
+#endif
 }
 
 void MemoryManager::SetEntry(size_t position, MemoryManager::EntryType entry, bool is_big_page) {
+#ifdef EDEN_RUST_MEMORY_MANAGER
+    ASSERT(eden_rust_mm_set_entry_type(rust_memory_manager, position,
+                                       static_cast<std::uint8_t>(is_big_page),
+                                       static_cast<std::uint8_t>(entry)) != 0);
+#else
     if (is_big_page) {
         position = position >> big_page_bits;
         const u64 entry_mask = big_entries[position / 32];
@@ -101,35 +157,50 @@ void MemoryManager::SetEntry(size_t position, MemoryManager::EntryType entry, bo
         entries[position / 32] =
             (~(3ULL << sub_index * 2) & entry_mask) | (static_cast<u64>(entry) << sub_index * 2);
     }
-#ifdef EDEN_RUST_MEMORY_MANAGER
-    ASSERT(eden_rust_mm_set_entry_type(rust_memory_manager, position,
-                                       static_cast<std::uint8_t>(is_big_page),
-                                       static_cast<std::uint8_t>(entry)) != 0);
 #endif
 }
 
 PTEKind MemoryManager::GetPageKind(GPUVAddr gpu_addr) const {
+#ifdef EDEN_RUST_MEMORY_MANAGER
+    return static_cast<PTEKind>(eden_rust_mm_get_page_kind(rust_memory_manager, gpu_addr));
+#else
     std::unique_lock<std::mutex> lock(guard);
     return kind_map.GetValueAt(gpu_addr);
+#endif
 }
 
 inline bool MemoryManager::IsBigPageContinuous(size_t big_page_index) const {
+#ifdef EDEN_RUST_MEMORY_MANAGER
+    const auto gpu_address = static_cast<GPUVAddr>(big_page_index) << big_page_bits;
+    const auto rust_value = eden_rust_mm_is_big_page_continuous(rust_memory_manager, gpu_address);
+    ASSERT(rust_value <= 1);
+    return rust_value != 0;
+#else
     const u64 entry_mask = big_page_continuous[big_page_index / continuous_bits];
     const size_t sub_index = big_page_index % continuous_bits;
     return ((entry_mask >> sub_index) & 0x1ULL) != 0;
+#endif
 }
 
 inline void MemoryManager::SetBigPageContinuous(size_t big_page_index, bool value) {
+#ifdef EDEN_RUST_MEMORY_MANAGER
+    const auto gpu_address = static_cast<GPUVAddr>(big_page_index) << big_page_bits;
+    ASSERT(eden_rust_mm_set_big_page_continuous(rust_memory_manager, gpu_address,
+                                                static_cast<std::uint8_t>(value)) != 0);
+#else
     const u64 continuous_mask = big_page_continuous[big_page_index / continuous_bits];
     const size_t sub_index = big_page_index % continuous_bits;
     big_page_continuous[big_page_index / continuous_bits] =
         (~(1ULL << sub_index) & continuous_mask) | (value ? 1ULL << sub_index : 0);
+#endif
 }
 
 GPUVAddr MemoryManager::PageTableOp(GPUVAddr gpu_addr, [[maybe_unused]] DAddr dev_addr, size_t size, PTEKind kind, MemoryManager::EntryType entry_type) {
     [[maybe_unused]] u64 remaining_size{size};
     if (entry_type == EntryType::Mapped) {
+#ifndef EDEN_RUST_MEMORY_MANAGER
         page_table.ReserveRange(gpu_addr, size);
+#endif
     }
     for (u64 offset{}; offset < size; offset += page_size) {
         const GPUVAddr current_gpu_addr = gpu_addr + offset;
@@ -139,14 +210,18 @@ GPUVAddr MemoryManager::PageTableOp(GPUVAddr gpu_addr, [[maybe_unused]] DAddr de
             rasterizer->ModifyGPUMemory(unique_identifier, current_gpu_addr, page_size);
         }
         if (entry_type == EntryType::Mapped) {
+#ifndef EDEN_RUST_MEMORY_MANAGER
             const DAddr current_dev_addr = dev_addr + offset;
             const auto index = PageEntryIndex(current_gpu_addr, false);
             const u32 sub_value = static_cast<u32>(current_dev_addr >> cpu_page_bits);
             page_table[index] = sub_value;
+#endif
         }
         remaining_size -= page_size;
     }
+#ifndef EDEN_RUST_MEMORY_MANAGER
     kind_map.Map(gpu_addr, gpu_addr + size, kind);
+#endif
     return gpu_addr;
 }
 
@@ -162,8 +237,10 @@ GPUVAddr MemoryManager::BigPageTableOp(GPUVAddr gpu_addr, [[maybe_unused]] DAddr
         if (entry_type == EntryType::Mapped) {
             const DAddr current_dev_addr = dev_addr + offset;
             const auto index = PageEntryIndex(current_gpu_addr, true);
-            const u32 sub_value = static_cast<u32>(current_dev_addr >> cpu_page_bits);
+            [[maybe_unused]] const u32 sub_value = static_cast<u32>(current_dev_addr >> cpu_page_bits);
+#ifndef EDEN_RUST_MEMORY_MANAGER
             big_page_table_dev.Set(index, sub_value);
+#endif
             const bool is_continuous = ([&] {
                 uintptr_t base_ptr{
                     reinterpret_cast<uintptr_t>(memory.GetPointer<u8>(current_dev_addr))};
@@ -186,7 +263,9 @@ GPUVAddr MemoryManager::BigPageTableOp(GPUVAddr gpu_addr, [[maybe_unused]] DAddr
     }
     {
         std::unique_lock<std::mutex> lock(guard);
-        kind_map.Map(gpu_addr, gpu_addr + size, kind);
+    #ifndef EDEN_RUST_MEMORY_MANAGER
+    kind_map.Map(gpu_addr, gpu_addr + size, kind);
+#endif
     }
     return gpu_addr;
 }
@@ -200,7 +279,8 @@ GPUVAddr MemoryManager::Map(GPUVAddr gpu_addr, DAddr dev_addr, std::size_t size,
                                 ? BigPageTableOp(gpu_addr, dev_addr, size, kind, EntryType::Mapped)
                                 : PageTableOp(gpu_addr, dev_addr, size, kind, EntryType::Mapped);
 #ifdef EDEN_RUST_MEMORY_MANAGER
-    ASSERT(eden_rust_mm_map(rust_memory_manager, gpu_addr, dev_addr, size, is_big_pages) != 0);
+    ASSERT(eden_rust_mm_map_with_kind(rust_memory_manager, gpu_addr, dev_addr, size,
+                                      is_big_pages, static_cast<std::uint8_t>(kind)) != 0);
 #endif
     return result;
 }
@@ -391,12 +471,20 @@ inline void MemoryManager::MemoryOperation(GPUVAddr gpu_src_addr, std::size_t si
 }
 
 void MemoryManager::ReadBlockImpl(GPUVAddr gpu_src_addr, void* dest_buffer, std::size_t size, [[maybe_unused]] VideoCommon::CacheType which, bool unsafe) const {
+#ifdef EDEN_RUST_MEMORY_MANAGER
+    EdenRustMemoryBackendContext context{&memory, rasterizer};
+    const auto result = eden_rust_mm_read_block(
+        rust_memory_manager, gpu_src_addr, static_cast<std::uint8_t*>(dest_buffer), size,
+        static_cast<std::uint32_t>(which), static_cast<std::uint8_t>(unsafe), &context,
+        EdenRustFlushCallback, EdenRustReadPhysicalCallback);
+    ASSERT(result != 0);
+#else
     auto set_to_zero = [&]([[maybe_unused]] std::size_t page_index, [[maybe_unused]] std::size_t offset, std::size_t copy_amount) {
         std::memset(dest_buffer, 0, copy_amount);
         dest_buffer = static_cast<u8*>(dest_buffer) + copy_amount;
     };
     auto mapped_normal = [&](std::size_t page_index, std::size_t offset, std::size_t copy_amount) {
-        const DAddr dev_addr_base = (DAddr(page_table[page_index]) << cpu_page_bits) + offset;
+        const DAddr dev_addr_base = GpuToCpuAddress((static_cast<GPUVAddr>(page_index) << page_bits) + offset).value_or(0);
         if (!unsafe) {
             rasterizer->FlushRegion(dev_addr_base, copy_amount, which);
         }
@@ -405,7 +493,7 @@ void MemoryManager::ReadBlockImpl(GPUVAddr gpu_src_addr, void* dest_buffer, std:
         dest_buffer = static_cast<u8*>(dest_buffer) + copy_amount;
     };
     auto mapped_big = [&](std::size_t page_index, std::size_t offset, std::size_t copy_amount) {
-        const DAddr dev_addr_base = (DAddr(big_page_table_dev[page_index]) << cpu_page_bits) + offset;
+        const DAddr dev_addr_base = GpuToCpuAddress((static_cast<GPUVAddr>(page_index) << big_page_bits) + offset).value_or(0);
         if (!unsafe) {
             rasterizer->FlushRegion(dev_addr_base, copy_amount, which);
         }
@@ -422,6 +510,7 @@ void MemoryManager::ReadBlockImpl(GPUVAddr gpu_src_addr, void* dest_buffer, std:
         MemoryOperation(base, copy_amount, false, mapped_normal, set_to_zero, set_to_zero);
     };
     MemoryOperation(gpu_src_addr, size, true, mapped_big, set_to_zero, read_short_pages);
+#endif
 }
 
 void MemoryManager::ReadBlock(GPUVAddr gpu_src_addr, void* dest_buffer, std::size_t size, VideoCommon::CacheType which) const {
@@ -433,11 +522,19 @@ void MemoryManager::ReadBlockUnsafe(GPUVAddr gpu_src_addr, void* dest_buffer, co
 }
 
 void MemoryManager::WriteBlockImpl(GPUVAddr gpu_dest_addr, const void* src_buffer, std::size_t size, [[maybe_unused]] VideoCommon::CacheType which, bool unsafe) {
+#ifdef EDEN_RUST_MEMORY_MANAGER
+    EdenRustMemoryBackendContext context{&memory, rasterizer};
+    const auto result = eden_rust_mm_write_block(
+        rust_memory_manager, gpu_dest_addr, static_cast<const std::uint8_t*>(src_buffer), size,
+        static_cast<std::uint32_t>(which), static_cast<std::uint8_t>(unsafe), &context,
+        EdenRustInvalidateCallback, EdenRustWritePhysicalCallback);
+    ASSERT(result != 0);
+#else
     auto just_advance = [&]([[maybe_unused]] std::size_t page_index, [[maybe_unused]] std::size_t offset, std::size_t copy_amount) {
         src_buffer = static_cast<const u8*>(src_buffer) + copy_amount;
     };
     auto mapped_normal = [&](std::size_t page_index, std::size_t offset, std::size_t copy_amount) {
-        const DAddr dev_addr_base = (DAddr(page_table[page_index]) << cpu_page_bits) + offset;
+        const DAddr dev_addr_base = GpuToCpuAddress((static_cast<GPUVAddr>(page_index) << page_bits) + offset).value_or(0);
         if (!unsafe) {
             rasterizer->InvalidateRegion(dev_addr_base, copy_amount, which);
         }
@@ -446,7 +543,7 @@ void MemoryManager::WriteBlockImpl(GPUVAddr gpu_dest_addr, const void* src_buffe
         src_buffer = static_cast<const u8*>(src_buffer) + copy_amount;
     };
     auto mapped_big = [&](std::size_t page_index, std::size_t offset, std::size_t copy_amount) {
-        const DAddr dev_addr_base = (DAddr(big_page_table_dev[page_index]) << cpu_page_bits) + offset;
+        const DAddr dev_addr_base = GpuToCpuAddress((static_cast<GPUVAddr>(page_index) << big_page_bits) + offset).value_or(0);
         if (!unsafe) {
             rasterizer->InvalidateRegion(dev_addr_base, copy_amount, which);
         }
@@ -463,6 +560,7 @@ void MemoryManager::WriteBlockImpl(GPUVAddr gpu_dest_addr, const void* src_buffe
         MemoryOperation(base, copy_amount, false, mapped_normal, just_advance, just_advance);
     };
     MemoryOperation(gpu_dest_addr, size, true, mapped_big, just_advance, write_short_pages);
+#endif
 }
 
 void MemoryManager::WriteBlock(GPUVAddr gpu_dest_addr, const void* src_buffer, std::size_t size, VideoCommon::CacheType which) {
@@ -485,11 +583,11 @@ void MemoryManager::FlushRegion(GPUVAddr gpu_addr, size_t size,
                           [[maybe_unused]] std::size_t copy_amount) {};
 
     auto mapped_normal = [&](std::size_t page_index, std::size_t offset, std::size_t copy_amount) {
-        const DAddr dev_addr_base = (DAddr(page_table[page_index]) << cpu_page_bits) + offset;
+        const DAddr dev_addr_base = GpuToCpuAddress((static_cast<GPUVAddr>(page_index) << page_bits) + offset).value_or(0);
         rasterizer->FlushRegion(dev_addr_base, copy_amount, which);
     };
     auto mapped_big = [&](std::size_t page_index, std::size_t offset, std::size_t copy_amount) {
-        const DAddr dev_addr_base = (DAddr(big_page_table_dev[page_index]) << cpu_page_bits) + offset;
+        const DAddr dev_addr_base = GpuToCpuAddress((static_cast<GPUVAddr>(page_index) << big_page_bits) + offset).value_or(0);
         rasterizer->FlushRegion(dev_addr_base, copy_amount, which);
     };
     auto flush_short_pages = [&](std::size_t page_index, std::size_t offset, std::size_t copy_amount) {
@@ -508,13 +606,13 @@ bool MemoryManager::IsMemoryDirty(GPUVAddr gpu_addr, size_t size,
 
     auto mapped_normal = [&](std::size_t page_index, std::size_t offset, std::size_t copy_amount) {
         const DAddr dev_addr_base =
-            (static_cast<DAddr>(page_table[page_index]) << cpu_page_bits) + offset;
+            GpuToCpuAddress((static_cast<GPUVAddr>(page_index) << page_bits) + offset).value_or(0);
         result |= rasterizer->MustFlushRegion(dev_addr_base, copy_amount, which);
         return result;
     };
     auto mapped_big = [&](std::size_t page_index, std::size_t offset, std::size_t copy_amount) {
         const DAddr dev_addr_base =
-            (static_cast<DAddr>(big_page_table_dev[page_index]) << cpu_page_bits) + offset;
+            GpuToCpuAddress((static_cast<GPUVAddr>(page_index) << big_page_bits) + offset).value_or(0);
         result |= rasterizer->MustFlushRegion(dev_addr_base, copy_amount, which);
         return result;
     };
@@ -529,6 +627,9 @@ bool MemoryManager::IsMemoryDirty(GPUVAddr gpu_addr, size_t size,
 }
 
 size_t MemoryManager::MaxContinuousRange(GPUVAddr gpu_addr, size_t size) const {
+#ifdef EDEN_RUST_MEMORY_MANAGER
+    return eden_rust_mm_max_continuous_range(rust_memory_manager, gpu_addr, size);
+#else
     std::optional<DAddr> old_page_addr{};
     size_t range_so_far = 0;
     bool result{false};
@@ -539,7 +640,7 @@ size_t MemoryManager::MaxContinuousRange(GPUVAddr gpu_addr, size_t size) const {
     };
     auto short_check = [&](std::size_t page_index, std::size_t offset, std::size_t copy_amount) {
         const DAddr dev_addr_base =
-            (static_cast<DAddr>(page_table[page_index]) << cpu_page_bits) + offset;
+            GpuToCpuAddress((static_cast<GPUVAddr>(page_index) << page_bits) + offset).value_or(0);
         if (old_page_addr && *old_page_addr != dev_addr_base) {
             result = true;
             return true;
@@ -550,7 +651,7 @@ size_t MemoryManager::MaxContinuousRange(GPUVAddr gpu_addr, size_t size) const {
     };
     auto big_check = [&](std::size_t page_index, std::size_t offset, std::size_t copy_amount) {
         const DAddr dev_addr_base =
-            (static_cast<DAddr>(big_page_table_dev[page_index]) << cpu_page_bits) + offset;
+            GpuToCpuAddress((static_cast<GPUVAddr>(page_index) << big_page_bits) + offset).value_or(0);
         if (old_page_addr && *old_page_addr != dev_addr_base) {
             return true;
         }
@@ -566,11 +667,16 @@ size_t MemoryManager::MaxContinuousRange(GPUVAddr gpu_addr, size_t size) const {
     };
     MemoryOperation(gpu_addr, size, true, big_check, fail, check_short_pages);
     return range_so_far;
+#endif
 }
 
 size_t MemoryManager::GetMemoryLayoutSize(GPUVAddr gpu_addr, size_t max_size) const {
+#ifdef EDEN_RUST_MEMORY_MANAGER
+    return eden_rust_mm_get_memory_layout_size(rust_memory_manager, gpu_addr, max_size);
+#else
     std::unique_lock<std::mutex> lock(guard);
     return kind_map.GetContinuousSizeFrom(gpu_addr);
+#endif
 }
 
 void MemoryManager::InvalidateRegion(GPUVAddr gpu_addr, size_t size,
@@ -580,11 +686,11 @@ void MemoryManager::InvalidateRegion(GPUVAddr gpu_addr, size_t size,
                           [[maybe_unused]] std::size_t copy_amount) {};
 
     auto mapped_normal = [&](std::size_t page_index, std::size_t offset, std::size_t copy_amount) {
-        const DAddr dev_addr_base = (DAddr(page_table[page_index]) << cpu_page_bits) + offset;
+        const DAddr dev_addr_base = GpuToCpuAddress((static_cast<GPUVAddr>(page_index) << page_bits) + offset).value_or(0);
         rasterizer->InvalidateRegion(dev_addr_base, copy_amount, which);
     };
     auto mapped_big = [&](std::size_t page_index, std::size_t offset, std::size_t copy_amount) {
-        const DAddr dev_addr_base = (DAddr(big_page_table_dev[page_index]) << cpu_page_bits) + offset;
+        const DAddr dev_addr_base = GpuToCpuAddress((static_cast<GPUVAddr>(page_index) << big_page_bits) + offset).value_or(0);
         rasterizer->InvalidateRegion(dev_addr_base, copy_amount, which);
     };
     auto invalidate_short_pages = [&](std::size_t page_index, std::size_t offset, std::size_t copy_amount) {
@@ -603,6 +709,9 @@ void MemoryManager::CopyBlock(GPUVAddr gpu_dest_addr, GPUVAddr gpu_src_addr, std
 }
 
 bool MemoryManager::IsGranularRange(GPUVAddr gpu_addr, std::size_t size) const {
+#ifdef EDEN_RUST_MEMORY_MANAGER
+    return eden_rust_mm_is_granular_range(rust_memory_manager, gpu_addr, size) != 0;
+#else
     if (GetEntry(gpu_addr, true) == EntryType::Mapped) [[likely]] {
         size_t page_index = gpu_addr >> big_page_bits;
         if (IsBigPageContinuous(page_index)) [[likely]] {
@@ -617,9 +726,13 @@ bool MemoryManager::IsGranularRange(GPUVAddr gpu_addr, std::size_t size) const {
     }
     const std::size_t page{(gpu_addr & Core::DEVICE_PAGEMASK) + size};
     return page <= Core::DEVICE_PAGESIZE;
+#endif
 }
 
 bool MemoryManager::IsContinuousRange(GPUVAddr gpu_addr, std::size_t size) const {
+#ifdef EDEN_RUST_MEMORY_MANAGER
+    return eden_rust_mm_is_continuous_range(rust_memory_manager, gpu_addr, size) != 0;
+#else
     std::optional<DAddr> old_page_addr{};
     bool result{true};
     auto fail = [&]([[maybe_unused]] std::size_t page_index, [[maybe_unused]] std::size_t offset,
@@ -629,7 +742,7 @@ bool MemoryManager::IsContinuousRange(GPUVAddr gpu_addr, std::size_t size) const
     };
     auto short_check = [&](std::size_t page_index, std::size_t offset, std::size_t copy_amount) {
         const DAddr dev_addr_base =
-            (static_cast<DAddr>(page_table[page_index]) << cpu_page_bits) + offset;
+            GpuToCpuAddress((static_cast<GPUVAddr>(page_index) << page_bits) + offset).value_or(0);
         if (old_page_addr && *old_page_addr != dev_addr_base) {
             result = false;
             return true;
@@ -639,7 +752,7 @@ bool MemoryManager::IsContinuousRange(GPUVAddr gpu_addr, std::size_t size) const
     };
     auto big_check = [&](std::size_t page_index, std::size_t offset, std::size_t copy_amount) {
         const DAddr dev_addr_base =
-            (static_cast<DAddr>(big_page_table_dev[page_index]) << cpu_page_bits) + offset;
+            GpuToCpuAddress((static_cast<GPUVAddr>(page_index) << big_page_bits) + offset).value_or(0);
         if (old_page_addr && *old_page_addr != dev_addr_base) {
             result = false;
             return true;
@@ -655,9 +768,13 @@ bool MemoryManager::IsContinuousRange(GPUVAddr gpu_addr, std::size_t size) const
     };
     MemoryOperation(gpu_addr, size, true, big_check, fail, check_short_pages);
     return result;
+#endif
 }
 
 bool MemoryManager::IsFullyMappedRange(GPUVAddr gpu_addr, std::size_t size) const {
+#ifdef EDEN_RUST_MEMORY_MANAGER
+    return eden_rust_mm_is_fully_mapped_range(rust_memory_manager, gpu_addr, size) != 0;
+#else
     bool result{true};
     auto fail = [&]([[maybe_unused]] std::size_t page_index, [[maybe_unused]] std::size_t offset,
                     [[maybe_unused]] std::size_t copy_amount) {
@@ -673,6 +790,7 @@ bool MemoryManager::IsFullyMappedRange(GPUVAddr gpu_addr, std::size_t size) cons
     };
     MemoryOperation(gpu_addr, size, true, pass, fail, check_short_pages);
     return result;
+#endif
 }
 
 boost::container::small_vector<std::pair<GPUVAddr, std::size_t>, 32>
@@ -699,7 +817,7 @@ void MemoryManager::GetSubmappedRangeImpl(GPUVAddr gpu_addr, std::size_t size, b
                                   &last_segment](std::size_t page_index, std::size_t offset,
                                                  std::size_t copy_amount) {
         const DAddr dev_addr_base =
-            (static_cast<DAddr>(big_page_table_dev[page_index]) << cpu_page_bits) + offset;
+            GpuToCpuAddress((static_cast<GPUVAddr>(page_index) << big_page_bits) + offset).value_or(0);
         if (old_page_addr) {
             if (*old_page_addr != dev_addr_base) {
                 split(0, 0, 0);
@@ -721,7 +839,7 @@ void MemoryManager::GetSubmappedRangeImpl(GPUVAddr gpu_addr, std::size_t size, b
                                     &last_segment](std::size_t page_index, std::size_t offset,
                                                    std::size_t copy_amount) {
         const DAddr dev_addr_base =
-            (static_cast<DAddr>(page_table[page_index]) << cpu_page_bits) + offset;
+            GpuToCpuAddress((static_cast<GPUVAddr>(page_index) << page_bits) + offset).value_or(0);
         if (old_page_addr) {
             if (*old_page_addr != dev_addr_base) {
                 split(0, 0, 0);

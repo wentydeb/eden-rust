@@ -203,8 +203,10 @@ private:
         Mapped = 2,
     };
 
+#ifndef EDEN_RUST_MEMORY_MANAGER
     std::vector<u64> entries;
     std::vector<u64> big_entries;
+#endif
 #ifdef EDEN_RUST_MEMORY_MANAGER
     EdenRustMemoryManager* rust_memory_manager{};
 #endif
@@ -215,17 +217,27 @@ private:
     inline EntryType GetEntry(size_t position, bool is_big_page) const;
     inline void SetEntry(size_t position, EntryType entry, bool is_big_page);
 
+#ifndef EDEN_RUST_MEMORY_MANAGER
     Common::MultiLevelPageTable<u32> page_table;
+#endif
+#ifndef EDEN_RUST_MEMORY_MANAGER
     Common::RangeMap<GPUVAddr, PTEKind> kind_map;
+#endif
+#ifndef EDEN_RUST_MEMORY_MANAGER
     Common::SparseLargeVector<u32> big_page_table_dev;
+#endif
 
+#ifndef EDEN_RUST_MEMORY_MANAGER
     std::vector<u64> big_page_continuous;
+#endif
     boost::container::small_vector<std::pair<DAddr, std::size_t>, 32> page_stash{};
     boost::container::small_vector<std::pair<DAddr, std::size_t>, 32> page_stash2{};
 
     mutable std::mutex guard;
 
+#ifndef EDEN_RUST_MEMORY_MANAGER
     static constexpr size_t continuous_bits = 64;
+#endif
 
     const size_t unique_identifier;
     VideoCommon::InvalidationAccumulator accumulator;

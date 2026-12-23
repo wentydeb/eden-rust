@@ -3,12 +3,13 @@
 // SPDX-FileCopyrightText: Copyright 2021 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-//! Incremental Rust port of the page-mapping core of Eden's video MemoryManager.
+//! Incremental Rust port of Eden's video MemoryManager mapping and block traversal.
 //!
 //! This crate models packed free/reserved/mapped entry state, sparse small- and
-//! big-page backing tables, GPU-to-CPU translation, and PTE kind tracking.
-//! Device-memory access, rasterizer callbacks, and block-copy/cache operations
-//! remain outside this incremental mapping-core port.
+//! big-page backing tables, GPU-to-CPU translation, PTE kind tracking, and
+//! page-by-page block reads/writes through a backend trait. Physical-memory and
+//! rasterizer/cache providers still need a runtime FFI adapter; other emulator
+//! subsystems remain outside this incremental port.
 
 pub mod pte_kind;
 pub use pte_kind::PteKind;
@@ -27,6 +28,16 @@ pub enum EntryType {
     Free = 0,
     Reserved = 1,
     Mapped = 2,
+}
+
+/// Backend services used by the Rust-owned GPU block read/write algorithms.
+/// A runtime adapter can initially forward these operations to Eden's existing
+/// physical-memory manager and rasterizer, then replace that adapter in Rust.
+pub trait MemoryBackend {
+    fn flush_region(&mut self, device_address: u64, size: usize, cache_type: u32);
+    fn invalidate_region(&mut self, device_address: u64, size: usize, cache_type: u32);
+    fn read_block(&mut self, device_address: u64, destination: &mut [u8]);
+    fn write_block(&mut self, device_address: u64, source: &[u8]);
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -94,6 +105,7 @@ pub struct MemoryManager {
     big_page_table: SparseLargeVector<u32>,
     entries: Vec<u64>,
     big_entries: Vec<u64>,
+    big_page_continuity: Vec<u64>,
     kind_map: RangeMap<PteKind>,
 }
 
@@ -165,6 +177,7 @@ impl MemoryManager {
             big_page_table,
             entries: vec![0; state_word_count],
             big_entries: vec![0; big_state_word_count],
+            big_page_continuity: vec![0; big_page_count.div_ceil(64)],
             kind_map: RangeMap::new(PteKind::INVALID),
         })
     }
@@ -340,6 +353,39 @@ impl MemoryManager {
         self.set_entry(gpu_address, big_page, entry_type)
     }
 
+    /// Store the C++-computed backing contiguity flag for one big GPU page.
+    pub fn set_big_page_continuous(
+        &mut self,
+        gpu_address: u64,
+        continuous: bool,
+    ) -> Result<(), MemoryManagerError> {
+        if gpu_address >= self.address_space_size {
+            return Err(MemoryManagerError::AddressOutOfRange);
+        }
+        let index = self.page_index(gpu_address, true);
+        let word = self
+            .big_page_continuity
+            .get_mut(index / 64)
+            .ok_or(MemoryManagerError::EntryOutOfRange)?;
+        let mask = 1_u64 << (index % 64);
+        if continuous {
+            *word |= mask;
+        } else {
+            *word &= !mask;
+        }
+        Ok(())
+    }
+
+    pub fn is_big_page_continuous(&self, gpu_address: u64) -> Option<bool> {
+        if gpu_address >= self.address_space_size {
+            return None;
+        }
+        let index = self.page_index(gpu_address, true);
+        self.big_page_continuity
+            .get(index / 64)
+            .map(|word| word & (1_u64 << (index % 64)) != 0)
+    }
+
     /// Return the `PTEKind` assigned to a GPU address, or `INVALID` outside
     /// mapped intervals, matching the C++ `GetPageKind` contract.
     pub fn get_page_kind(&self, gpu_address: u64) -> PteKind {
@@ -350,6 +396,122 @@ impl MemoryManager {
     /// The C++ implementation currently ignores its `max_size` argument.
     pub fn get_memory_layout_size(&self, gpu_address: u64, _max_size: usize) -> usize {
         self.kind_map.get_continuous_size_from(gpu_address) as usize
+    }
+
+    /// Read a GPU range through a backend, with Rust owning page classification,
+    /// sparse-page handling, cache ordering, and destination advancement.
+    pub fn read_block_with_backend<B: MemoryBackend>(
+        &self,
+        gpu_address: u64,
+        destination: &mut [u8],
+        cache_type: u32,
+        unsafe_access: bool,
+        backend: &mut B,
+    ) -> Result<(), MemoryManagerError> {
+        let mut output_offset = 0;
+        self.visit_segments(
+            gpu_address,
+            destination.len(),
+            |segment_gpu, size, state| {
+                let output = &mut destination[output_offset..output_offset + size];
+                if state == EntryType::Mapped {
+                    let device_address = self.gpu_to_cpu_address(segment_gpu).unwrap_or(0);
+                    if !unsafe_access {
+                        backend.flush_region(device_address, size, cache_type);
+                    }
+                    backend.read_block(device_address, output);
+                } else {
+                    output.fill(0);
+                }
+                output_offset += size;
+            },
+        )
+    }
+
+    /// Write a GPU range through a backend, skipping reserved/free mappings and
+    /// invalidating mapped destination ranges before the physical-memory write.
+    pub fn write_block_with_backend<B: MemoryBackend>(
+        &self,
+        gpu_address: u64,
+        source: &[u8],
+        cache_type: u32,
+        unsafe_access: bool,
+        backend: &mut B,
+    ) -> Result<(), MemoryManagerError> {
+        let mut input_offset = 0;
+        self.visit_segments(gpu_address, source.len(), |segment_gpu, size, state| {
+            if state == EntryType::Mapped {
+                let device_address = self.gpu_to_cpu_address(segment_gpu).unwrap_or(0);
+                if !unsafe_access {
+                    backend.invalidate_region(device_address, size, cache_type);
+                }
+                backend.write_block(device_address, &source[input_offset..input_offset + size]);
+            }
+            input_offset += size;
+        })
+    }
+
+    fn visit_segments(
+        &self,
+        gpu_address: u64,
+        size: usize,
+        mut visit: impl FnMut(u64, usize, EntryType),
+    ) -> Result<(), MemoryManagerError> {
+        if size == 0 {
+            return Ok(());
+        }
+        let end = gpu_address
+            .checked_add(size as u64)
+            .ok_or(MemoryManagerError::AddressOverflow)?;
+        if end > self.address_space_size {
+            return Err(MemoryManagerError::AddressOutOfRange);
+        }
+        let mut current = gpu_address;
+        while current < end {
+            let big_end = (((current >> self.big_page_bits) + 1) << self.big_page_bits).min(end);
+            match self.get_entry(current, true).unwrap_or(EntryType::Free) {
+                EntryType::Mapped => {
+                    visit(current, (big_end - current) as usize, EntryType::Mapped);
+                    current = big_end;
+                }
+                EntryType::Reserved => {
+                    visit(current, (big_end - current) as usize, EntryType::Reserved);
+                    current = big_end;
+                }
+                EntryType::Free if self.page_bits == self.big_page_bits => {
+                    visit(current, (big_end - current) as usize, EntryType::Free);
+                    current = big_end;
+                }
+                EntryType::Free => {
+                    while current < big_end {
+                        let small_end =
+                            (((current >> self.page_bits) + 1) << self.page_bits).min(big_end);
+                        let state = self.get_entry(current, false).unwrap_or(EntryType::Free);
+                        visit(current, (small_end - current) as usize, state);
+                        current = small_end;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Check whether the range can be accessed directly through one host pointer,
+    /// preserving the current C++ `IsGranularRange` page-boundary behavior.
+    pub fn is_granular_range(&self, gpu_address: u64, size: usize) -> bool {
+        let small_page_mask = self.page_size - 1;
+        let fits_small_page =
+            (gpu_address & small_page_mask).wrapping_add(size as u64) <= self.page_size;
+        if self.get_entry(gpu_address, true) == Some(EntryType::Mapped) {
+            let index = self.page_index(gpu_address, true) as u64;
+            if self.is_big_page_continuous(gpu_address) == Some(true) {
+                // Keep the upstream C++ expression's existing index/mask semantics exactly.
+                return (index & self.big_page_mask).wrapping_add(size as u64)
+                    <= self.big_page_size;
+            }
+            return fits_small_page;
+        }
+        self.get_entry(gpu_address, false) == Some(EntryType::Mapped) && fits_small_page
     }
 
     /// Check whether every byte in a GPU interval is mapped. A free big-page
@@ -700,11 +862,81 @@ fn continuous_segment(
 
 #[cfg(test)]
 mod tests {
-    use super::{EntryType, MemoryManager, MemoryManagerError, PteKind};
+    use super::{EntryType, MemoryBackend, MemoryManager, MemoryManagerError, PteKind};
 
     fn manager() -> MemoryManager {
         // 32 + 12 - 38 = 6 first-level bits, matching the C++ geometry formula.
         MemoryManager::with_geometry(32, 16, 12).unwrap()
+    }
+
+    #[derive(Default)]
+    struct FakeMemoryBackend {
+        bytes: Vec<u8>,
+        flushes: Vec<(u64, usize, u32)>,
+        invalidations: Vec<(u64, usize, u32)>,
+    }
+
+    impl MemoryBackend for FakeMemoryBackend {
+        fn flush_region(&mut self, address: u64, size: usize, cache_type: u32) {
+            self.flushes.push((address, size, cache_type));
+        }
+
+        fn invalidate_region(&mut self, address: u64, size: usize, cache_type: u32) {
+            self.invalidations.push((address, size, cache_type));
+        }
+
+        fn read_block(&mut self, address: u64, destination: &mut [u8]) {
+            let start = address as usize;
+            destination.copy_from_slice(&self.bytes[start..start + destination.len()]);
+        }
+
+        fn write_block(&mut self, address: u64, source: &[u8]) {
+            let start = address as usize;
+            self.bytes[start..start + source.len()].copy_from_slice(source);
+        }
+    }
+
+    #[test]
+    fn rust_block_operations_classify_pages_and_preserve_cache_order() {
+        let mut manager = manager();
+        manager.map(0x1000, 0x4000, 0x1000, false).unwrap();
+        manager.map_sparse(0x3000, 0x1000, false).unwrap();
+        manager.map(0x1_0000, 0x8_0000, 0x1_0000, true).unwrap();
+        let mut backend = FakeMemoryBackend {
+            bytes: vec![0; 0x9_0000],
+            ..FakeMemoryBackend::default()
+        };
+        for (index, byte) in backend.bytes[0x4000..0x5000].iter_mut().enumerate() {
+            *byte = (index & 0xff) as u8;
+        }
+        backend.bytes[0x8_0000..0x9_0000].fill(0x5a);
+
+        let mut read = vec![0xff; 0x3002];
+        manager
+            .read_block_with_backend(0x0fff, &mut read, 7, false, &mut backend)
+            .unwrap();
+        assert_eq!(read[0], 0);
+        assert_eq!(&read[1..0x1001], &backend.bytes[0x4000..0x5000]);
+        assert!(read[0x1001..].iter().all(|byte| *byte == 0));
+        assert_eq!(backend.flushes, vec![(0x4000, 0x1000, 7)]);
+
+        let mut big_read = [0; 16];
+        manager
+            .read_block_with_backend(0x1_0040, &mut big_read, 3, true, &mut backend)
+            .unwrap();
+        assert_eq!(big_read, [0x5a; 16]);
+        assert_eq!(backend.flushes.len(), 1);
+
+        let write = vec![0xa5; 0x1000];
+        manager
+            .write_block_with_backend(0x1000, &write, 9, false, &mut backend)
+            .unwrap();
+        assert_eq!(&backend.bytes[0x4000..0x5000], &write);
+        assert_eq!(backend.invalidations, vec![(0x4000, 0x1000, 9)]);
+        manager
+            .write_block_with_backend(0x1000, &vec![0x11; 0x1000], 9, true, &mut backend)
+            .unwrap();
+        assert_eq!(backend.invalidations.len(), 1);
     }
 
     #[test]
@@ -719,6 +951,19 @@ mod tests {
             Some(0x80_0000)
         );
         assert_eq!(manager.gpu_to_cpu_address_in_range(0x4000, 0x1000), None);
+    }
+
+    #[test]
+    fn granular_range_respects_small_and_contiguous_big_page_boundaries() {
+        let mut manager = MemoryManager::with_geometry(32, 16, 12).unwrap();
+        manager.map(0, 0x80_0000, 0x1_0000, true).unwrap();
+        manager.set_big_page_continuous(0, true).unwrap();
+        assert!(manager.is_granular_range(0, 0x1_0000));
+        assert!(!manager.is_granular_range(0, 0x1_0001));
+        manager.map(0x1_0000, 0x90_0000, 0x1000, false).unwrap();
+        assert!(manager.is_granular_range(0x1_0000, 0x1000));
+        assert!(!manager.is_granular_range(0x1_0000, 0x1001));
+        assert!(!manager.is_granular_range(0x2_0000, 1));
     }
 
     #[test]
@@ -748,6 +993,18 @@ mod tests {
         manager.map(0x1_0000, 0x20_0000, 0x1_0000, true).unwrap();
         manager.map(0x1_0000, 0x50_0000, 0x1000, false).unwrap();
         assert_eq!(manager.gpu_to_cpu_address(0x1_2345), Some(0x20_2345));
+    }
+
+    #[test]
+    fn big_page_continuity_metadata_is_bit_packed_and_addressed_by_page() {
+        let mut manager = manager();
+        assert_eq!(manager.is_big_page_continuous(0x1_0000), Some(false));
+        manager.set_big_page_continuous(0x1_0000, true).unwrap();
+        manager.set_big_page_continuous(0x2_0000, true).unwrap();
+        manager.set_big_page_continuous(0x1_0000, false).unwrap();
+        assert_eq!(manager.is_big_page_continuous(0x1_0000), Some(false));
+        assert_eq!(manager.is_big_page_continuous(0x2_0000), Some(true));
+        assert_eq!(manager.is_big_page_continuous(1_u64 << 40), None);
     }
 
     #[test]
