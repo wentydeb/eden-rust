@@ -1,0 +1,9 @@
+[package]
+name = "eden-overflow"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "Signed overflow helpers ported from Eden common.overflow"
+
+[lib]
+path = "src/lib.rs"

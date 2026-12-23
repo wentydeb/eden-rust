@@ -22,6 +22,10 @@ name = "eden-hex-util"
 version = "0.1.0"
 
 [[package]]
+name = "eden-overflow"
+version = "0.1.0"
+
+[[package]]
 name = "eden-range-map"
 version = "0.1.0"
 
