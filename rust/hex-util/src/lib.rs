@@ -65,6 +65,10 @@ pub fn decode_hex(input: &str, order: ByteOrder) -> Result<Vec<u8>, HexError> {
         });
     }
 
+    decode_hex_bytes(bytes, order)
+}
+
+fn decode_hex_bytes(bytes: &[u8], order: ByteOrder) -> Result<Vec<u8>, HexError> {
     let mut decoded = Vec::with_capacity(bytes.len() / 2);
     for index in (0..bytes.len()).step_by(2) {
         let high = decode_nibble(bytes[index], index)?;
@@ -79,22 +83,23 @@ pub fn decode_hex(input: &str, order: ByteOrder) -> Result<Vec<u8>, HexError> {
     Ok(decoded)
 }
 
-/// Decode exactly `N` bytes from a hexadecimal string.
+/// Decode `N` bytes from the beginning of a hexadecimal string.
 ///
-/// The input must contain exactly `2 * N` ASCII hexadecimal characters.
+/// The input must contain at least `2 * N` ASCII hexadecimal characters.
+/// Trailing characters are ignored, matching Eden's `HexStringToArray` helper.
 pub fn decode_hex_array<const N: usize>(
     input: &str,
     order: ByteOrder,
 ) -> Result<[u8; N], HexError> {
     let expected = N.saturating_mul(2);
-    if input.len() != expected {
+    if input.len() < expected {
         return Err(HexError::InvalidLength {
             expected,
             actual: input.len(),
         });
     }
 
-    let decoded = decode_hex(input, order)?;
+    let decoded = decode_hex_bytes(&input.as_bytes()[..expected], order)?;
     let mut output = [0; N];
     output.copy_from_slice(&decoded);
     Ok(output)
@@ -160,7 +165,7 @@ mod tests {
     }
 
     #[test]
-    fn decodes_fixed_arrays_and_rejects_wrong_lengths() {
+    fn decodes_fixed_arrays_and_rejects_short_inputs() {
         assert_eq!(
             decode_hex_array::<2>("00fF", ByteOrder::BigEndian),
             Ok([0x00, 0xff])
@@ -171,6 +176,18 @@ mod tests {
                 expected: 4,
                 actual: 2
             })
+        );
+    }
+
+    #[test]
+    fn fixed_arrays_decode_only_the_requested_prefix_like_upstream() {
+        assert_eq!(
+            decode_hex_array::<2>("0123zz", ByteOrder::BigEndian),
+            Ok([0x01, 0x23])
+        );
+        assert_eq!(
+            decode_hex_array::<2>("0123ffff", ByteOrder::LittleEndian),
+            Ok([0x23, 0x01])
         );
     }
 
