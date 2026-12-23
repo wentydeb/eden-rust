@@ -332,10 +332,10 @@ impl MemoryManager {
         self.kind_map.get_value_at(gpu_address)
     }
 
-    /// Return the contiguous byte count for the current page-kind layout,
-    /// capped by `max_size` as advertised by the C++ public API.
-    pub fn get_memory_layout_size(&self, gpu_address: u64, max_size: usize) -> usize {
-        (self.kind_map.get_continuous_size_from(gpu_address) as usize).min(max_size)
+    /// Return the contiguous byte count for the current page-kind layout.
+    /// The C++ implementation currently ignores its `max_size` argument.
+    pub fn get_memory_layout_size(&self, gpu_address: u64, _max_size: usize) -> usize {
+        self.kind_map.get_continuous_size_from(gpu_address) as usize
     }
 
     /// Check whether every byte in a GPU interval is mapped. A free big-page
@@ -746,7 +746,7 @@ mod tests {
         assert_eq!(manager.get_page_kind(0x1_0fff), PteKind::Z16);
         assert_eq!(manager.get_page_kind(0x1_1000), PteKind::INVALID);
         assert_eq!(manager.get_memory_layout_size(0x1_0000, 0x4000), 0x1000);
-        assert_eq!(manager.get_memory_layout_size(0x1_0000, 0x800), 0x800);
+        assert_eq!(manager.get_memory_layout_size(0x1_0000, 0x800), 0x1000);
         manager
             .map_with_kind(0x1_1000, 0x90_0000, 0x1000, PteKind::Z16, false)
             .unwrap();
