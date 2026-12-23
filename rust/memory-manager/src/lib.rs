@@ -1,0 +1,416 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: Copyright 2021 yuzu Emulator Project
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+//! Incremental Rust port of the page-mapping core of Eden's video MemoryManager.
+//!
+//! This crate models packed free/reserved/mapped entry state, sparse small- and
+//! big-page backing tables, and GPU-to-CPU translation. Device-memory access,
+//! rasterizer callbacks, PTE kind tracking, and block-copy/cache operations are
+//! deliberately outside this first mapping-core checkpoint.
+
+use eden_multi_level_page_table::{MultiLevelPageTable, MultiLevelPageTableError};
+use eden_sparse_large_vector::{SparseLargeVector, SparseVectorError};
+use std::fmt;
+
+const CPU_PAGE_BITS: usize = 12;
+const ENTRIES_PER_STATE_WORD: usize = 32;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum EntryType {
+    Free = 0,
+    Reserved = 1,
+    Mapped = 2,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MemoryManagerError {
+    InvalidGeometry,
+    AddressOverflow,
+    AddressOutOfRange,
+    MisalignedRange,
+    SmallPageTableDisabled,
+    EntryOutOfRange,
+    Sparse(SparseVectorError),
+    MultiLevel(MultiLevelPageTableError),
+}
+
+impl fmt::Display for MemoryManagerError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidGeometry => write!(f, "invalid GPU memory-manager geometry"),
+            Self::AddressOverflow => write!(f, "GPU memory range overflowed"),
+            Self::AddressOutOfRange => write!(f, "GPU memory range exceeds address space"),
+            Self::MisalignedRange => write!(f, "GPU memory range is not page aligned"),
+            Self::SmallPageTableDisabled => write!(f, "small-page table is disabled"),
+            Self::EntryOutOfRange => write!(f, "GPU page-table entry is out of range"),
+            Self::Sparse(error) => write!(f, "sparse GPU table operation failed: {error}"),
+            Self::MultiLevel(error) => write!(f, "multi-level GPU table operation failed: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for MemoryManagerError {}
+
+impl From<SparseVectorError> for MemoryManagerError {
+    fn from(value: SparseVectorError) -> Self {
+        Self::Sparse(value)
+    }
+}
+
+impl From<MultiLevelPageTableError> for MemoryManagerError {
+    fn from(value: MultiLevelPageTableError) -> Self {
+        Self::MultiLevel(value)
+    }
+}
+
+/// Sparse translation tables plus the packed page allocation state.
+pub struct MemoryManager {
+    address_space_bits: usize,
+    address_space_size: u64,
+    page_bits: usize,
+    big_page_bits: usize,
+    page_size: u64,
+    big_page_size: u64,
+    page_mask: u64,
+    big_page_mask: u64,
+    page_table_mask: usize,
+    big_page_table_mask: usize,
+    page_table: MultiLevelPageTable<u32>,
+    big_page_table: SparseLargeVector<u32>,
+    entries: Vec<u64>,
+    big_entries: Vec<u64>,
+}
+
+impl MemoryManager {
+    /// Create a mapping table using the same default GPU address geometry as
+    /// Eden's C++ MemoryManager (40 address bits, 4 KiB/64 KiB pages).
+    pub fn new() -> Result<Self, MemoryManagerError> {
+        Self::with_geometry(40, 16, 12)
+    }
+
+    /// Create a manager for a given address-space width and page exponents.
+    pub fn with_geometry(
+        address_space_bits: usize,
+        big_page_bits: usize,
+        page_bits: usize,
+    ) -> Result<Self, MemoryManagerError> {
+        if address_space_bits == 0
+            || address_space_bits >= u64::BITS as usize
+            || page_bits < CPU_PAGE_BITS
+            || page_bits >= address_space_bits
+            || big_page_bits < page_bits
+            || big_page_bits >= address_space_bits
+        {
+            return Err(MemoryManagerError::InvalidGeometry);
+        }
+        let page_table_bits = address_space_bits - page_bits;
+        let big_page_table_bits = address_space_bits - big_page_bits;
+        let page_count = 1_usize
+            .checked_shl(page_table_bits as u32)
+            .ok_or(MemoryManagerError::InvalidGeometry)?;
+        let big_page_count = 1_usize
+            .checked_shl(big_page_table_bits as u32)
+            .ok_or(MemoryManagerError::InvalidGeometry)?;
+        let page_table_mask = page_count - 1;
+        let big_page_table_mask = big_page_count - 1;
+        let state_word_count = page_count.div_ceil(ENTRIES_PER_STATE_WORD);
+        let big_state_word_count = big_page_count.div_ceil(ENTRIES_PER_STATE_WORD);
+
+        // This reproduces the C++ MemoryManager constructor's first-level
+        // geometry, which reserves 38 high address bits for the backing table.
+        let first_level_bits = address_space_bits
+            .checked_add(page_bits)
+            .and_then(|bits| bits.checked_sub(38))
+            .filter(|bits| *bits > 0 && *bits < address_space_bits)
+            .ok_or(MemoryManagerError::InvalidGeometry)?;
+        let page_table = MultiLevelPageTable::new(
+            address_space_bits,
+            first_level_bits,
+            if page_bits != big_page_bits {
+                page_bits
+            } else {
+                0
+            },
+        )?;
+        let big_page_table = SparseLargeVector::<u32>::with_len(big_page_count)?;
+
+        Ok(Self {
+            address_space_bits,
+            address_space_size: 1_u64 << address_space_bits,
+            page_bits,
+            big_page_bits,
+            page_size: 1_u64 << page_bits,
+            big_page_size: 1_u64 << big_page_bits,
+            page_mask: (1_u64 << page_bits) - 1,
+            big_page_mask: (1_u64 << big_page_bits) - 1,
+            page_table_mask,
+            big_page_table_mask,
+            page_table,
+            big_page_table,
+            entries: vec![0; state_word_count],
+            big_entries: vec![0; big_state_word_count],
+        })
+    }
+
+    /// Mark a region mapped and store its device-address backing.
+    pub fn map(
+        &mut self,
+        gpu_address: u64,
+        device_address: u64,
+        size: usize,
+        big_pages: bool,
+    ) -> Result<(), MemoryManagerError> {
+        self.validate_region(gpu_address, size, big_pages)?;
+        if size == 0 {
+            return Ok(());
+        }
+        if !big_pages && self.page_bits == self.big_page_bits {
+            return Err(MemoryManagerError::SmallPageTableDisabled);
+        }
+        if !big_pages {
+            self.page_table.reserve_range(gpu_address, size)?;
+        }
+        let step = if big_pages {
+            self.big_page_size
+        } else {
+            self.page_size
+        };
+        let mut offset = 0_u64;
+        while offset < size as u64 {
+            let gpu = gpu_address + offset;
+            let device = device_address + offset;
+            let index = self.page_index(gpu, big_pages);
+            self.set_entry(gpu, big_pages, EntryType::Mapped)?;
+            if big_pages {
+                self.big_page_table
+                    .set(index, (device >> CPU_PAGE_BITS) as u32)?;
+            } else {
+                self.page_table
+                    .set(index, (device >> CPU_PAGE_BITS) as u32)?;
+            }
+            offset += step;
+        }
+        Ok(())
+    }
+
+    /// Mark a region reserved without assigning device memory.
+    pub fn map_sparse(
+        &mut self,
+        gpu_address: u64,
+        size: usize,
+        big_pages: bool,
+    ) -> Result<(), MemoryManagerError> {
+        self.validate_region(gpu_address, size, big_pages)?;
+        if size == 0 {
+            return Ok(());
+        }
+        let step = if big_pages {
+            self.big_page_size
+        } else {
+            self.page_size
+        };
+        let mut offset = 0_u64;
+        while offset < size as u64 {
+            self.set_entry(gpu_address + offset, big_pages, EntryType::Reserved)?;
+            offset += step;
+        }
+        Ok(())
+    }
+
+    /// Mark both big- and small-page metadata free for an aligned region.
+    pub fn unmap(&mut self, gpu_address: u64, size: usize) -> Result<(), MemoryManagerError> {
+        if size == 0 {
+            return Ok(());
+        }
+        self.validate_region(gpu_address, size, true)?;
+        let mut offset = 0_u64;
+        while offset < size as u64 {
+            let gpu = gpu_address + offset;
+            self.set_entry(gpu, true, EntryType::Free)?;
+            if self.page_bits != self.big_page_bits {
+                let mut small_offset = 0_u64;
+                while small_offset < self.big_page_size {
+                    self.set_entry(gpu + small_offset, false, EntryType::Free)?;
+                    small_offset += self.page_size;
+                }
+            }
+            offset += self.big_page_size;
+        }
+        Ok(())
+    }
+
+    /// Translate a GPU virtual address using the C++ lookup precedence:
+    /// mapped big page first, then mapped small page.
+    pub fn gpu_to_cpu_address(&self, gpu_address: u64) -> Option<u64> {
+        if gpu_address >= self.address_space_size {
+            return None;
+        }
+        let big_index = self.page_index(gpu_address, true);
+        if self.get_entry(gpu_address, true) == Some(EntryType::Mapped) {
+            let page_base =
+                u64::from(*self.big_page_table.get_or_default(big_index)?) << CPU_PAGE_BITS;
+            return Some(page_base + (gpu_address & self.big_page_mask));
+        }
+        if self.page_bits == self.big_page_bits
+            || self.get_entry(gpu_address, false) != Some(EntryType::Mapped)
+        {
+            return None;
+        }
+        let small_index = self.page_index(gpu_address, false);
+        let page_base = u64::from(self.page_table.get(small_index)?) << CPU_PAGE_BITS;
+        Some(page_base + (gpu_address & self.page_mask))
+    }
+
+    pub fn entry_type(&self, gpu_address: u64, big_page: bool) -> Option<EntryType> {
+        if gpu_address >= self.address_space_size {
+            return None;
+        }
+        self.get_entry(gpu_address, big_page)
+    }
+
+    pub const fn address_space_bits(&self) -> usize {
+        self.address_space_bits
+    }
+
+    pub const fn page_size(&self) -> u64 {
+        self.page_size
+    }
+
+    pub const fn big_page_size(&self) -> u64 {
+        self.big_page_size
+    }
+
+    fn validate_region(
+        &self,
+        gpu_address: u64,
+        size: usize,
+        big_pages: bool,
+    ) -> Result<(), MemoryManagerError> {
+        let end = gpu_address
+            .checked_add(size as u64)
+            .ok_or(MemoryManagerError::AddressOverflow)?;
+        if end > self.address_space_size {
+            return Err(MemoryManagerError::AddressOutOfRange);
+        }
+        let alignment = if big_pages {
+            self.big_page_size
+        } else {
+            self.page_size
+        };
+        if gpu_address & (alignment - 1) != 0 || (size as u64) & (alignment - 1) != 0 {
+            return Err(MemoryManagerError::MisalignedRange);
+        }
+        Ok(())
+    }
+
+    fn page_index(&self, gpu_address: u64, big_page: bool) -> usize {
+        if big_page {
+            ((gpu_address >> self.big_page_bits) as usize) & self.big_page_table_mask
+        } else {
+            ((gpu_address >> self.page_bits) as usize) & self.page_table_mask
+        }
+    }
+
+    fn get_entry(&self, gpu_address: u64, big_page: bool) -> Option<EntryType> {
+        let index = self.page_index(gpu_address, big_page);
+        let words = if big_page {
+            &self.big_entries
+        } else {
+            &self.entries
+        };
+        let word = *words.get(index / ENTRIES_PER_STATE_WORD)?;
+        let shift = (index % ENTRIES_PER_STATE_WORD) * 2;
+        match (word >> shift) & 0b11 {
+            0 => Some(EntryType::Free),
+            1 => Some(EntryType::Reserved),
+            2 => Some(EntryType::Mapped),
+            _ => None,
+        }
+    }
+
+    fn set_entry(
+        &mut self,
+        gpu_address: u64,
+        big_page: bool,
+        entry_type: EntryType,
+    ) -> Result<(), MemoryManagerError> {
+        let index = self.page_index(gpu_address, big_page);
+        let words = if big_page {
+            &mut self.big_entries
+        } else {
+            &mut self.entries
+        };
+        let word = words
+            .get_mut(index / ENTRIES_PER_STATE_WORD)
+            .ok_or(MemoryManagerError::EntryOutOfRange)?;
+        let shift = (index % ENTRIES_PER_STATE_WORD) * 2;
+        let mask = 0b11_u64 << shift;
+        *word = (*word & !mask) | ((entry_type as u64) << shift);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{EntryType, MemoryManager, MemoryManagerError};
+
+    fn manager() -> MemoryManager {
+        // 32 + 12 - 38 = 6 first-level bits, matching the C++ geometry formula.
+        MemoryManager::with_geometry(32, 16, 12).unwrap()
+    }
+
+    #[test]
+    fn maps_small_pages_and_translates_offsets() {
+        let mut manager = manager();
+        manager.map(0x2000, 0x80_0000, 0x2000, false).unwrap();
+        assert_eq!(manager.entry_type(0x2000, false), Some(EntryType::Mapped));
+        assert_eq!(manager.gpu_to_cpu_address(0x2345), Some(0x80_0345));
+        assert_eq!(manager.gpu_to_cpu_address(0x3fff), Some(0x80_1fff));
+    }
+
+    #[test]
+    fn big_page_mapping_takes_precedence_over_small_mapping() {
+        let mut manager = manager();
+        manager.map(0x1_0000, 0x20_0000, 0x1_0000, true).unwrap();
+        manager.map(0x1_0000, 0x50_0000, 0x1000, false).unwrap();
+        assert_eq!(manager.gpu_to_cpu_address(0x1_2345), Some(0x20_2345));
+    }
+
+    #[test]
+    fn sparse_reservations_fall_back_to_small_pages_and_unmap_clears_states() {
+        let mut manager = manager();
+        manager.map_sparse(0x2_0000, 0x1_0000, true).unwrap();
+        assert_eq!(
+            manager.entry_type(0x2_1000, true),
+            Some(EntryType::Reserved)
+        );
+        assert_eq!(manager.gpu_to_cpu_address(0x2_1000), None);
+        manager.map(0x2_0000, 0x30_0000, 0x1_0000, false).unwrap();
+        assert_eq!(manager.gpu_to_cpu_address(0x2_1000), Some(0x30_1000));
+        manager.unmap(0x2_0000, 0x1_0000).unwrap();
+        assert_eq!(manager.entry_type(0x2_1000, true), Some(EntryType::Free));
+        assert_eq!(manager.entry_type(0x2_f000, false), Some(EntryType::Free));
+    }
+
+    #[test]
+    fn bounds_alignment_and_disabled_small_table_are_checked() {
+        let mut manager = manager();
+        assert_eq!(
+            manager.map(0x2001, 0x8000, 0x1000, false),
+            Err(MemoryManagerError::MisalignedRange)
+        );
+        assert_eq!(
+            manager.map(1_u64 << 32, 0, 0x1000, false),
+            Err(MemoryManagerError::AddressOutOfRange)
+        );
+        let mut large_only = MemoryManager::with_geometry(32, 12, 12).unwrap();
+        assert_eq!(
+            large_only.map(0x1000, 0x8000, 0x1000, false),
+            Err(MemoryManagerError::SmallPageTableDisabled)
+        );
+        assert_eq!(large_only.gpu_to_cpu_address(1_u64 << 32), None);
+    }
+}

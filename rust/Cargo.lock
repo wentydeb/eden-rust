@@ -30,6 +30,14 @@ name = "eden-hex-util"
 version = "0.1.0"
 
 [[package]]
+name = "eden-memory-manager"
+version = "0.1.0"
+dependencies = [
+ "eden-multi-level-page-table",
+ "eden-sparse-large-vector",
+]
+
+[[package]]
 name = "eden-multi-level-page-table"
 version = "0.1.0"
 dependencies = [
