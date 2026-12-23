@@ -1,0 +1,89 @@
+name: Eden Windows CMake baseline
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: eden-windows-baseline-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-windows-x64:
+    name: Build Eden with clang-cl (Windows x64)
+    runs-on: windows-latest
+    timeout-minutes: 360
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # actions/checkout v6.1.0
+
+      - name: Set up Visual Studio x64 environment
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
+        with:
+          arch: x64
+
+      - name: Install CMake 4.5.0
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installer = Join-Path $env:RUNNER_TEMP 'cmake-4.5.0-windows-x86_64.msi'
+          $uri = 'https://github.com/Kitware/CMake/releases/download/v4.5.0/cmake-4.5.0-windows-x86_64.msi'
+          Invoke-WebRequest -Uri $uri -OutFile $installer
+          $actual = (Get-FileHash -Path $installer -Algorithm SHA256).Hash.ToLowerInvariant()
+          $expected = '8e450caad4ce6bfb0f30206cac64bc611deee0d6848f4bf0ef30f51ff3606e25'
+          if ($actual -ne $expected) { throw "CMake MSI SHA-256 mismatch: $actual" }
+          $process = Start-Process -FilePath 'msiexec.exe' -ArgumentList "/i `"$installer`" /qn /norestart" -Wait -PassThru
+          if ($process.ExitCode -notin @(0, 3010)) { throw "CMake installer failed: $($process.ExitCode)" }
+          Add-Content -Path $env:GITHUB_PATH -Value 'C:\Program Files\CMake\bin'
+          & 'C:\Program Files\CMake\bin\cmake.exe' --version
+
+      - name: Install LLVM/Clang 23.1.7
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installer = Join-Path $env:RUNNER_TEMP 'LLVM-23.1.7-win64.msi'
+          $uri = 'https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.7/LLVM-23.1.7-win64.msi'
+          Invoke-WebRequest -Uri $uri -OutFile $installer
+          $actual = (Get-FileHash -Path $installer -Algorithm SHA256).Hash.ToLowerInvariant()
+          $expected = 'cd0b22824b56c238f1049d87d62e849469b1cc8e8101b594e1d96d66d12ddbac'
+          if ($actual -ne $expected) { throw "LLVM MSI SHA-256 mismatch: $actual" }
+          $process = Start-Process -FilePath 'msiexec.exe' -ArgumentList "/i `"$installer`" /qn /norestart" -Wait -PassThru
+          if ($process.ExitCode -notin @(0, 3010)) { throw "LLVM installer failed: $($process.ExitCode)" }
+          Add-Content -Path $env:GITHUB_PATH -Value 'C:\Program Files\LLVM\bin'
+          & 'C:\Program Files\LLVM\bin\clang-cl.exe' --version
+
+      - name: Install Vulkan SDK
+        shell: pwsh
+        run: .\tools\windows\install-vulkan-sdk.ps1
+
+      - name: Verify Windows build tools
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cmake --version
+          clang-cl --version
+          ninja --version
+          if (-not $env:VULKAN_SDK) { throw 'VULKAN_SDK was not configured by the SDK installer' }
+          if (-not (Test-Path (Join-Path $env:VULKAN_SDK 'Include\vulkan\vulkan.h'))) { throw 'Vulkan headers are missing' }
+
+      - name: Configure Eden Release
+        shell: pwsh
+        run: >-
+          cmake -S . -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_C_COMPILER=clang-cl
+          -DCMAKE_CXX_COMPILER=clang-cl
+          -DYUZU_TESTS=OFF
+
+      - name: Build Eden Windows x64
+        shell: pwsh
+        run: cmake --build build --parallel 2
+
+      - name: Verify executable
+        shell: pwsh
+        run: |
+          $exe = Join-Path $PWD 'build\bin\eden.exe'
+          if (-not (Test-Path $exe)) { throw "Expected Eden executable was not produced: $exe" }
+          Get-Item $exe | Format-List FullName,Length,LastWriteTime
