@@ -390,6 +390,98 @@ impl MemoryManager {
         true
     }
 
+    /// Return mapped GPU subranges, merging adjacent segments only when their
+    /// device backing is contiguous, as in C++ `GetSubmappedRange`.
+    pub fn get_submapped_ranges(
+        &self,
+        gpu_address: u64,
+        size: usize,
+    ) -> Result<Vec<(u64, usize)>, MemoryManagerError> {
+        Ok(self
+            .submapped_segments(gpu_address, size)?
+            .into_iter()
+            .map(|segment| (segment.0, segment.2))
+            .collect())
+    }
+
+    /// Return the corresponding contiguous device-address subranges, matching
+    /// the C++ internal `GetSubmappedRangeImpl<false>` consumer used by unmap.
+    pub fn get_submapped_device_ranges(
+        &self,
+        gpu_address: u64,
+        size: usize,
+    ) -> Result<Vec<(u64, usize)>, MemoryManagerError> {
+        Ok(self
+            .submapped_segments(gpu_address, size)?
+            .into_iter()
+            .map(|segment| (segment.1, segment.2))
+            .collect())
+    }
+
+    fn submapped_segments(
+        &self,
+        gpu_address: u64,
+        size: usize,
+    ) -> Result<Vec<(u64, u64, usize)>, MemoryManagerError> {
+        let end = gpu_address
+            .checked_add(size as u64)
+            .ok_or(MemoryManagerError::AddressOverflow)?;
+        if end > self.address_space_size {
+            return Err(MemoryManagerError::AddressOutOfRange);
+        }
+        let mut result = Vec::new();
+        let mut active: Option<(u64, u64, usize)> = None;
+        let mut current = gpu_address;
+        while current < end {
+            let big_end = (((current >> self.big_page_bits) + 1) << self.big_page_bits).min(end);
+            match self.get_entry(current, true) {
+                Some(EntryType::Mapped) => {
+                    append_submapped_segment(
+                        &mut result,
+                        &mut active,
+                        current,
+                        self.gpu_to_cpu_address(current)
+                            .ok_or(MemoryManagerError::EntryOutOfRange)?,
+                        (big_end - current) as usize,
+                    );
+                    current = big_end;
+                }
+                Some(EntryType::Reserved) | None => {
+                    flush_submapped_segment(&mut result, &mut active);
+                    current = big_end;
+                }
+                Some(EntryType::Free) => {
+                    if self.page_bits == self.big_page_bits {
+                        flush_submapped_segment(&mut result, &mut active);
+                        current = big_end;
+                        continue;
+                    }
+                    while current < big_end {
+                        let page_end =
+                            (((current >> self.page_bits) + 1) << self.page_bits).min(big_end);
+                        if self.get_entry(current, false) == Some(EntryType::Mapped) {
+                            let device = self
+                                .gpu_to_cpu_address(current)
+                                .ok_or(MemoryManagerError::EntryOutOfRange)?;
+                            append_submapped_segment(
+                                &mut result,
+                                &mut active,
+                                current,
+                                device,
+                                (page_end - current) as usize,
+                            );
+                        } else {
+                            flush_submapped_segment(&mut result, &mut active);
+                        }
+                        current = page_end;
+                    }
+                }
+            }
+        }
+        flush_submapped_segment(&mut result, &mut active);
+        Ok(result)
+    }
+
     pub const fn address_space_bits(&self) -> usize {
         self.address_space_bits
     }
@@ -472,6 +564,32 @@ impl MemoryManager {
     }
 }
 
+fn append_submapped_segment(
+    output: &mut Vec<(u64, u64, usize)>,
+    active: &mut Option<(u64, u64, usize)>,
+    gpu_address: u64,
+    device_address: u64,
+    size: usize,
+) {
+    if let Some(segment) = active.as_mut()
+        && segment.1.wrapping_add(segment.2 as u64) == device_address
+    {
+        segment.2 += size;
+        return;
+    }
+    flush_submapped_segment(output, active);
+    *active = Some((gpu_address, device_address, size));
+}
+
+fn flush_submapped_segment(
+    output: &mut Vec<(u64, u64, usize)>,
+    active: &mut Option<(u64, u64, usize)>,
+) {
+    if let Some(segment) = active.take() {
+        output.push(segment);
+    }
+}
+
 fn continuous_segment(
     manager: &MemoryManager,
     gpu_address: u64,
@@ -516,6 +634,14 @@ mod tests {
         assert!(!manager.is_continuous_range(0x4000, 0x3000));
         assert!(!manager.is_fully_mapped_range(0x4000, 0x4000));
         assert!(manager.is_fully_mapped_range(0x4000, 0));
+        assert_eq!(
+            manager.get_submapped_ranges(0x4000, 0x4000).unwrap(),
+            vec![(0x4000, 0x2000), (0x6000, 0x1000)]
+        );
+        assert_eq!(
+            manager.get_submapped_device_ranges(0x4000, 0x4000).unwrap(),
+            vec![(0x10_0000, 0x2000), (0x50_0000, 0x1000)]
+        );
     }
 
     #[test]
