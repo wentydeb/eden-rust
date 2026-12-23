@@ -54,3 +54,13 @@ O workflow `.github/workflows/rust-ci.yml` executa formatação, Clippy, testes 
 A maior parte do produto não é código isolado: componentes de CPU, Vulkan, shaders, interface nativa e HLE estão acoplados a C++, CMake e bibliotecas externas. Uma conversão total ainda exige várias etapas de engenharia e validação funcional no Windows. O crate inicial e sua GitHub Actions não demonstram que jogos ou o emulador completo compilam ou funcionam em Rust.
 
 O upstream declara GPL-3.0-or-later e preserva atribuições GPL de código legado. Este derivado mantém os avisos existentes e o arquivo de licença do upstream. Cada módulo migrado precisa conservar seus créditos e avaliar os avisos SPDX e licenças dos componentes que usa.
+
+## Auditoria das ferramentas Rust
+
+Ambiente confirmado: Rust estável 1.100.1, com `rustfmt`, Clippy, Rust Analyzer e documentação Rust; os targets Windows x64 GNU e MSVC estão instalados. O host de trabalho é Ubuntu 24.04 ARM64, portanto o build Windows MSVC foi validado no runner Windows do GitHub Actions, não por linkagem MSVC local.
+
+Ferramentas adicionais instaladas (`cargo install --list`): `cargo-audit` 0.23.0, `cargo-deny` 0.22.3, `cargo-machete` 0.10.1 e `cargo-outdated` 0.20.0. `cargo-machete` não encontrou dependências não utilizadas; `cargo-audit` examinou o lockfile atual sem relatar vulnerabilidades; `cargo-outdated` informou que as dependências estão atualizadas. O workspace atual não tem dependências externas de terceiros. `cargo-deny` está instalado, mas ainda não foi executado: falta uma política `deny.toml` definida para o projeto.
+
+Opcionais não instalados: `cargo-geiger`, `cargo-nextest`, Miri, `cargo-fuzz`, `cargo-mutants`, `cargo-llvm-cov` e `cargo-criterion`/Criterion. Não foram instalados porque o primeiro crate tem apenas oito testes unitários simples, não há dependências externas, harness de fuzzing, mutantes-alvo ou benchmarks definidos; `cargo test` padrão já valida o crate. Miri também requer toolchain nightly, enquanto o alvo estável/MSVC é a validação ativa. Reavaliar cada ferramenta quando surgirem crates de maior risco, testes diferenciais, cobertura ou metas de desempenho; essa ausência limita as análises especializadas, não os checks já executados.
+
+Nenhuma dessas verificações valida o executável original C++/CMake: a CI vigente cobre somente o workspace Rust. Também não foram instaladas ferramentas opcionais de profiling/ASan/UBSan ou bindgen/cbindgen para Windows; serão escolhidas quando a etapa de FFI, perfilamento ou testes de memória estiver arquitetada e suportada pelo ambiente-alvo.
