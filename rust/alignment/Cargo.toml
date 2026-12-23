@@ -1,0 +1,12 @@
+[package]
+name = "eden-alignment"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "Checked alignment and integer helpers ported from Eden common.alignment"
+
+[dependencies]
+eden-bit-util = { path = "../bit-util" }
+
+[lib]
+path = "src/lib.rs"
