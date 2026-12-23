@@ -1,0 +1,36 @@
+name: Rust CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Install Rust stable
+        run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
+
+      - name: Check formatting
+        run: cargo +stable fmt --manifest-path rust/Cargo.toml --all -- --check
+
+      - name: Lint
+        run: cargo +stable clippy --manifest-path rust/Cargo.toml --workspace --all-targets -- -D warnings
+
+      - name: Test on Windows x64
+        run: cargo +stable test --manifest-path rust/Cargo.toml --workspace --target x86_64-pc-windows-msvc
+
+      - name: Build release for Windows x64 MSVC
+        run: cargo +stable build --manifest-path rust/Cargo.toml --workspace --release --target x86_64-pc-windows-msvc

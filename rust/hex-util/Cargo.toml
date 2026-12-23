@@ -1,0 +1,9 @@
+[package]
+name = "eden-hex-util"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "Rust port of Eden's common hexadecimal conversion utility"
+
+[lib]
+path = "src/lib.rs"

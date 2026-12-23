@@ -1,0 +1,26 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// SPDX-FileCopyrightText: Copyright 2021 yuzu Emulator Project
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+#pragma once
+
+
+#define BOARD_NINTENDO_NX
+
+import common.types;
+
+#ifdef BOARD_NINTENDO_NX
+
+#include "core/hle/kernel/board/nintendo/nx/k_system_control.h"
+
+namespace Kernel {
+
+using Kernel::Board::Nintendo::Nx::KSystemControl;
+
+} // namespace Kernel
+
+#else
+#error "Unknown board for KSystemControl"
+#endif
