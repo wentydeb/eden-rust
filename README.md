@@ -7,6 +7,8 @@
 -->
 <!-- lang: en-GB -->
 
+> **Migration status:** This is a Windows x64 Rust migration work in progress based on an upstream Eden snapshot. The emulator remains a C++/CMake application; the Rust workspace currently contains an isolated utility crate and does not replace or run the emulator. See [`rust/MIGRATION_PLAN.md`](rust/MIGRATION_PLAN.md) and [`UPSTREAM.md`](UPSTREAM.md).
+
 <h1 align="center">
   <br>
   <a href="https://git.eden-emu.dev/eden-emu/eden"><img src="./dist/qt_themes/default/icons/256x256/eden.png" alt="Eden" width="200"></a>
