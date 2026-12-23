@@ -1,3 +1,3 @@
 [workspace]
 resolver = "2"
-members = ["address", "alignment", "bit-util", "bitfield", "free-region-manager", "hex-util", "overflow", "range-map", "uuid"]
+members = ["address", "alignment", "bit-util", "bitfield", "free-region-manager", "hex-util", "overflow", "range-map", "scratch-buffer", "uuid"]
