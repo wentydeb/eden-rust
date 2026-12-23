@@ -1,3 +1,3 @@
 [workspace]
 resolver = "2"
-members = ["bitfield", "hex-util"]
+members = ["bit-util", "bitfield", "hex-util"]
