@@ -25,7 +25,7 @@ O guia de build atual usa CMake e Ninja. A configuração padrão do CMake reque
 
 O workspace contém dois crates isolados: `rust/hex-util` (conversões hexadecimais verificadas, com prefix semantics compatível no helper de arrays) e `rust/bitfield` (máscaras, extração/inserção signed e unsigned, e load/store LE/BE). Os 16 testes Rust reproduzem os vetores de `src/tests/common/bit_field.cpp`; formatação, Clippy, testes e `cargo check` do target Windows/MSVC passam localmente. Os crates ainda não substituem chamadores C++ nem participam do binário principal.
 
-O workflow `.github/workflows/rust-ci.yml` executa formatação, Clippy, testes e release build em `windows-latest`, com `x86_64-pc-windows-msvc`; a execução `51227153643` passou. Foi adicionado `.github/workflows/windows-baseline.yml`, que fixa LLVM 23.1.7 e CMake 4.5.0 por SHA-256 e usa o instalador Vulkan upstream. Sua primeira execução manual, `51227166699`, está em andamento; ainda não há resultado do build CMake completo. A CI Rust, por si só, valida apenas o workspace Cargo.
+O workflow `.github/workflows/rust-ci.yml` executa formatação, Clippy, testes e release build em `windows-latest`, com `x86_64-pc-windows-msvc`; a execução `51227652618` no commit `59d5bcd` passou. Foi adicionado `.github/workflows/windows-baseline.yml`, que fixa LLVM 23.1.7 e CMake 4.5.0 por SHA-256 e usa o instalador Vulkan upstream. A execução manual `51227166699` falhou na geração CMake antes de iniciar a compilação: quatro fontes necessários de `src/audio_core/out/` estavam presentes apenas como arquivos ignorados e faltavam no checkout limpo do runner. A correção de versionamento está sendo preparada; nenhum build completo C++ foi confirmado ainda. A CI Rust, por si só, valida apenas o workspace Cargo.
 
 ## Sequência recomendada
 
@@ -64,3 +64,17 @@ Ferramentas adicionais instaladas (`cargo install --list`): `cargo-audit` 0.23.0
 Opcionais não instalados: `cargo-geiger`, `cargo-nextest`, Miri, `cargo-fuzz`, `cargo-mutants`, `cargo-llvm-cov` e `cargo-criterion`/Criterion. Os dois crates atuais somam 16 testes unitários e não têm dependências externas, harness de fuzzing, mutantes-alvo ou benchmarks definidos; `cargo test` padrão cobre os vetores atuais. Miri também requer toolchain nightly, enquanto o alvo estável/MSVC é a validação ativa. Reavaliar cada ferramenta quando surgirem crates de maior risco, testes diferenciais, cobertura ou metas de desempenho; essa ausência limita as análises especializadas, não os checks já executados.
 
 Nenhuma dessas verificações valida o executável original C++/CMake: a CI vigente cobre somente o workspace Rust. Também não foram instaladas ferramentas opcionais de profiling/ASan/UBSan ou bindgen/cbindgen para Windows; serão escolhidas quando a etapa de FFI, perfilamento ou testes de memória estiver arquitetada e suportada pelo ambiente-alvo.
+
+
+## Diagnóstico e correção do baseline CMake
+
+A execução Windows `51227166699` completou a instalação/verificação de Visual Studio x64, CMake 4.5.0, Clang 23.1.7 e Vulkan SDK; a configuração identificou Qt e Vulkan e terminou a fase “Configuring done”. A geração falhou ao resolver `src/audio_core/out/audio_out.cpp` em `src/audio_core/CMakeLists.txt:7`, sem iniciar a compilação. O workspace local continha quatro fontes ignorados (`audio_out.cpp`, `audio_out.h`, `audio_out_system.cpp`, `audio_out_system.h`), mas a API pública do GitLab para o commit `8bc56280e7287cc887479d5a2821858e279c67d8` retornou 404 para o primeiro arquivo, confirmando que eles não fazem parte do snapshot upstream rastreado; ao mesmo tempo, CMake e HLE fazem referência a essas APIs. A branch inclui agora a cópia local desses fontes e exceções específicas de `.gitignore`; a compilação Windows precisa validar essa restauração antes que ela seja tratada como correta.
+
+Referência do arquivo ausente no snapshot consultado: [API GitLab de `audio_out.cpp` no commit upstream](https://git.eden-emu.dev/api/v4/projects/eden-emu%2Feden/repository/files/src%2Faudio_core%2Fout%2Faudio_out.cpp?ref=8bc56280e7287cc887479d5a2821858e279c67d8) (retornou HTTP 404 em 22/12/2026).
+
+## Fontes verificadas para a toolchain Windows
+
+- O inventário oficial da imagem `windows-2025` do GitHub Actions foi consultado para identificar ferramentas pré-instaladas (incluindo CMake 3.31.6, Ninja 1.13.2 e LLVM 20.1.8): [Windows 2025 runner image readme](https://github.com/actions/runner-images/blob/main/images/windows/Windows2025-Readme.md). O workflow instala versões próprias, pois a configuração do projeto exige versões posteriores.
+- O instalador LLVM/Clang 23.1.7 Windows x64 foi obtido da [release oficial LLVM 23.1.7](https://github.com/llvm/llvm-project/releases/tag/llvmorg-23.1.7) e é validado com SHA-256 `cd0b22824b56c238f1049d87d62e849469b1cc8e8101b594e1d96d66d12ddbac`.
+- O instalador CMake 4.5.0 foi obtido da [release oficial CMake 4.5.0](https://github.com/Kitware/CMake/releases/tag/v4.5.0) e é validado com SHA-256 `8e450caad4ce6bfb0f30206cac64bc611deee0d6848f4bf0ef30f51ff3606e25`.
+- O workflow fixa `ilammy/msvc-dev-cmd` no commit `0b201ec74fa43914dc39ae48a89fd1d8cb592756` e `actions/checkout` no commit `d23441a48e516b6c34aea4fa41551a30e30af803`; a primeira execução registrou aviso de depreciação do Node 20 da action MSVC, sem relação com a falha de CMake.

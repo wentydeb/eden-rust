@@ -8,6 +8,10 @@
 /[Bb]uild*/
 doc-build/
 out/
+# These are source files, despite the directory name matching the build-output rule.
+!src/audio_core/out/
+!src/audio_core/out/*.cpp
+!src/audio_core/out/*.h
 AppDir/
 uruntime
 

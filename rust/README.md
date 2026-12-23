@@ -1,8 +1,8 @@
 # Eden Rust workspace
 
-This directory contains an incremental Rust migration workspace. The first crate ports the standalone hexadecimal conversion helpers from `src/common/hex_util.ixx` and `src/common/hex_util.cpp`.
+This directory contains the incremental Rust migration workspace. `eden-hex-util` ports the standalone hexadecimal conversion helpers from `src/common/hex_util.ixx` and `src/common/hex_util.cpp`; `eden-bitfield` ports bitfield extraction, insertion, and endian-aware word loads/stores.
 
-The requested target is Windows x64 with the MSVC toolchain. The existing emulator remains a C++/CMake application. This workspace is not a complete Rust conversion, does not replace the C++ implementation, and is not yet integrated into the emulator's runtime. The first milestone validates the Rust toolchain, establishes tests, and adds a Windows GitHub Actions check before any caller is migrated.
+The requested target is Windows x64 with the MSVC toolchain. The emulator remains a C++/CMake application. These crates are not a complete Rust conversion, do not replace the C++ implementations, and are not integrated into the emulator runtime. They currently provide 16 unit tests and Windows GitHub Actions checks; no emulator caller or runtime module has yet been migrated.
 
 Run the checks from the repository root on Windows with the Rust MSVC toolchain:
 
@@ -13,4 +13,4 @@ cargo test --manifest-path rust/Cargo.toml --workspace --target x86_64-pc-window
 cargo build --manifest-path rust/Cargo.toml --workspace --release --target x86_64-pc-windows-msvc
 ```
 
-The port validates malformed and odd-length strings instead of inheriting the original C++ helper's unchecked conversions. Valid even-length hexadecimal input retains the original big-endian and little-endian byte ordering. Before replacing any C++ caller, compare its input assumptions and behavior with this crate's checked API.
+The hexadecimal crate validates malformed and odd-length strings instead of inheriting the original C++ helper's unchecked conversions. Valid even-length hexadecimal input retains the original big-endian and little-endian byte ordering. Before replacing any C++ caller, compare its input assumptions and behavior with this crate's checked API. Bitfield behavior is tested against reference vectors in `src/tests/common/bit_field.cpp`.
