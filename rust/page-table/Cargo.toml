@@ -1,0 +1,9 @@
+[package]
+name = "eden-page-table"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "Rust port of Eden's sparse atomic page table"
+
+[dependencies]
+eden-sparse-large-vector = { path = "../sparse-large-vector" }

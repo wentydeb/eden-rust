@@ -34,11 +34,22 @@ name = "eden-overflow"
 version = "0.1.0"
 
 [[package]]
+name = "eden-page-table"
+version = "0.1.0"
+dependencies = [
+ "eden-sparse-large-vector",
+]
+
+[[package]]
 name = "eden-range-map"
 version = "0.1.0"
 
 [[package]]
 name = "eden-scratch-buffer"
+version = "0.1.0"
+
+[[package]]
+name = "eden-sparse-large-vector"
 version = "0.1.0"
 
 [[package]]
