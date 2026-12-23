@@ -326,6 +326,20 @@ impl MemoryManager {
         self.get_entry(gpu_address, big_page)
     }
 
+    /// Set one packed allocation-state entry. The C++ runtime uses this during
+    /// its per-page mapping loop so callbacks observe intermediate state changes.
+    pub fn set_entry_type(
+        &mut self,
+        gpu_address: u64,
+        big_page: bool,
+        entry_type: EntryType,
+    ) -> Result<(), MemoryManagerError> {
+        if gpu_address >= self.address_space_size {
+            return Err(MemoryManagerError::AddressOutOfRange);
+        }
+        self.set_entry(gpu_address, big_page, entry_type)
+    }
+
     /// Return the `PTEKind` assigned to a GPU address, or `INVALID` outside
     /// mapped intervals, matching the C++ `GetPageKind` contract.
     pub fn get_page_kind(&self, gpu_address: u64) -> PteKind {

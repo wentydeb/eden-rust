@@ -19,6 +19,9 @@ std::uint8_t eden_rust_mm_map_sparse(EdenRustMemoryManager* handle, std::uint64_
                                      std::size_t size, std::uint8_t big_pages);
 std::uint8_t eden_rust_mm_unmap(EdenRustMemoryManager* handle, std::uint64_t gpu_address,
                                 std::size_t size);
+std::uint8_t eden_rust_mm_set_entry_type(EdenRustMemoryManager* handle,
+                                        std::uint64_t gpu_address, std::uint8_t big_page,
+                                        std::uint8_t entry_type);
 std::uint8_t eden_rust_mm_entry_type(const EdenRustMemoryManager* handle,
                                      std::uint64_t gpu_address, std::uint8_t big_page);
 std::uint8_t eden_rust_mm_gpu_to_cpu(const EdenRustMemoryManager* handle,

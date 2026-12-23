@@ -67,6 +67,13 @@ MemoryManager::~MemoryManager() {
 }
 
 MemoryManager::EntryType MemoryManager::GetEntry(size_t position, bool is_big_page) const {
+#ifdef EDEN_RUST_MEMORY_MANAGER
+    const auto rust_entry = eden_rust_mm_entry_type(rust_memory_manager, position,
+                                                    static_cast<std::uint8_t>(is_big_page));
+    if (rust_entry <= static_cast<std::uint8_t>(EntryType::Mapped)) {
+        return static_cast<EntryType>(rust_entry);
+    }
+#endif
     if (is_big_page) {
         position = position >> big_page_bits;
         const u64 entry_mask = big_entries[position / 32];
@@ -94,6 +101,11 @@ void MemoryManager::SetEntry(size_t position, MemoryManager::EntryType entry, bo
         entries[position / 32] =
             (~(3ULL << sub_index * 2) & entry_mask) | (static_cast<u64>(entry) << sub_index * 2);
     }
+#ifdef EDEN_RUST_MEMORY_MANAGER
+    ASSERT(eden_rust_mm_set_entry_type(rust_memory_manager, position,
+                                       static_cast<std::uint8_t>(is_big_page),
+                                       static_cast<std::uint8_t>(entry)) != 0);
+#endif
 }
 
 PTEKind MemoryManager::GetPageKind(GPUVAddr gpu_addr) const {

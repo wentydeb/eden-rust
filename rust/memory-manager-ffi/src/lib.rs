@@ -102,6 +102,35 @@ pub unsafe extern "C" fn eden_rust_mm_unmap(
 }
 
 #[unsafe(no_mangle)]
+/// Update one allocation-state entry from the C++ page-table operation loop.
+///
+/// # Safety
+/// `handle` must point to a live manager created by `eden_rust_mm_create` and
+/// must not be accessed concurrently while this function mutates it.
+pub unsafe extern "C" fn eden_rust_mm_set_entry_type(
+    handle: *mut EdenRustMemoryManager,
+    gpu_address: u64,
+    big_page: u8,
+    entry_type: u8,
+) -> u8 {
+    let Some(handle) = (unsafe { handle.as_mut() }) else {
+        return 0;
+    };
+    let entry_type = match entry_type {
+        0 => EntryType::Free,
+        1 => EntryType::Reserved,
+        2 => EntryType::Mapped,
+        _ => return 0,
+    };
+    u8::from(
+        handle
+            .manager
+            .set_entry_type(gpu_address, big_page != 0, entry_type)
+            .is_ok(),
+    )
+}
+
+#[unsafe(no_mangle)]
 /// Query a page entry type, returning 255 for a null handle or invalid address.
 ///
 /// # Safety
@@ -173,6 +202,24 @@ mod tests {
             unsafe { eden_rust_mm_gpu_to_cpu(handle, 0x4000, &mut device) },
             0
         );
+        unsafe { eden_rust_mm_destroy(handle) };
+    }
+
+    #[test]
+    fn ffi_supports_incremental_entry_updates() {
+        let handle = eden_rust_mm_create(32, 16, 12);
+        assert!(!handle.is_null());
+        assert_eq!(unsafe { eden_rust_mm_entry_type(handle, 0x5000, 0) }, 0);
+        assert_eq!(
+            unsafe { eden_rust_mm_set_entry_type(handle, 0x5000, 0, 1) },
+            1
+        );
+        assert_eq!(unsafe { eden_rust_mm_entry_type(handle, 0x5000, 0) }, 1);
+        assert_eq!(
+            unsafe { eden_rust_mm_set_entry_type(handle, 0x5000, 0, 2) },
+            1
+        );
+        assert_eq!(unsafe { eden_rust_mm_entry_type(handle, 0x5000, 0) }, 2);
         unsafe { eden_rust_mm_destroy(handle) };
     }
 }
