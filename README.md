@@ -7,7 +7,7 @@
 -->
 <!-- lang: en-GB -->
 
-> **Migration status:** This is a Windows x64 Rust migration work in progress based on an upstream Eden snapshot. The emulator remains a C++/CMake application; the Rust workspace contains isolated utility crates that do not yet replace or run the emulator. See [`rust/MIGRATION_PLAN.md`](rust/MIGRATION_PLAN.md) and [`UPSTREAM.md`](UPSTREAM.md).
+> **Migration status:** This is a Windows x64 Rust migration work in progress based on an upstream Eden snapshot. The emulator remains a C++/CMake application; the Rust workspace contains isolated utility crates that do not yet replace or run the emulator. See [`rust/MIGRATION_PLAN.md`](rust/MIGRATION_PLAN.md), [`rust/BUILD_DIAGNOSTICS.md`](rust/BUILD_DIAGNOSTICS.md), and [`UPSTREAM.md`](UPSTREAM.md).
 
 <h1 align="center">
   <br>

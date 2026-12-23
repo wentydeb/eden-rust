@@ -1,0 +1,9 @@
+[package]
+name = "eden-range-map"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "Rust range map ported from Eden common.range:range_map"
+
+[lib]
+path = "src/lib.rs"
