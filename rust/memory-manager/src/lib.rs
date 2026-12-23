@@ -302,6 +302,23 @@ impl MemoryManager {
         Some(page_base + (gpu_address & self.page_mask))
     }
 
+    /// Find the first mapped page backing touched by an interval, matching the
+    /// C++ `GpuToCpuAddress(addr, size)` overload (which returns that page base).
+    pub fn gpu_to_cpu_address_in_range(&self, gpu_address: u64, size: usize) -> Option<u64> {
+        let end = gpu_address.checked_add(size as u64)?;
+        let rounded_end = end.checked_add(self.page_size - 1)?;
+        let page_last = rounded_end >> self.page_bits;
+        let mut page_index = gpu_address >> self.page_bits;
+        while page_index < page_last {
+            let page_address = page_index << self.page_bits;
+            if let Some(device_address) = self.gpu_to_cpu_address(page_address) {
+                return Some(device_address);
+            }
+            page_index += 1;
+        }
+        None
+    }
+
     pub fn entry_type(&self, gpu_address: u64, big_page: bool) -> Option<EntryType> {
         if gpu_address >= self.address_space_size {
             return None;
@@ -388,6 +405,61 @@ impl MemoryManager {
             }
         }
         true
+    }
+
+    /// Return the longest mapped, physically contiguous prefix of an interval,
+    /// following C++ `MaxContinuousRange` big-page-first traversal.
+    pub fn max_continuous_range(&self, gpu_address: u64, size: usize) -> usize {
+        let Some(end) = gpu_address.checked_add(size as u64) else {
+            return 0;
+        };
+        if end > self.address_space_size {
+            return 0;
+        }
+        let mut current = gpu_address;
+        let mut expected_device = None;
+        let mut total = 0_usize;
+        while current < end {
+            let big_end = (((current >> self.big_page_bits) + 1) << self.big_page_bits).min(end);
+            match self.get_entry(current, true) {
+                Some(EntryType::Mapped) => {
+                    let Some(device) = self.gpu_to_cpu_address(current) else {
+                        break;
+                    };
+                    if expected_device.is_some_and(|expected| expected != device) {
+                        break;
+                    }
+                    let length = (big_end - current) as usize;
+                    total += length;
+                    expected_device = Some(device + length as u64);
+                    current = big_end;
+                }
+                Some(EntryType::Reserved) | None => break,
+                Some(EntryType::Free) => {
+                    if self.page_bits == self.big_page_bits {
+                        break;
+                    }
+                    while current < big_end {
+                        if self.get_entry(current, false) != Some(EntryType::Mapped) {
+                            return total;
+                        }
+                        let page_end =
+                            (((current >> self.page_bits) + 1) << self.page_bits).min(big_end);
+                        let Some(device) = self.gpu_to_cpu_address(current) else {
+                            return total;
+                        };
+                        if expected_device.is_some_and(|expected| expected != device) {
+                            return total;
+                        }
+                        let length = (page_end - current) as usize;
+                        total += length;
+                        expected_device = Some(device + length as u64);
+                        current = page_end;
+                    }
+                }
+            }
+        }
+        total
     }
 
     /// Return mapped GPU subranges, merging adjacent segments only when their
@@ -622,6 +694,11 @@ mod tests {
         assert_eq!(manager.entry_type(0x2000, false), Some(EntryType::Mapped));
         assert_eq!(manager.gpu_to_cpu_address(0x2345), Some(0x80_0345));
         assert_eq!(manager.gpu_to_cpu_address(0x3fff), Some(0x80_1fff));
+        assert_eq!(
+            manager.gpu_to_cpu_address_in_range(0x1000, 0x2000),
+            Some(0x80_0000)
+        );
+        assert_eq!(manager.gpu_to_cpu_address_in_range(0x4000, 0x1000), None);
     }
 
     #[test]
@@ -632,6 +709,7 @@ mod tests {
         assert!(manager.is_fully_mapped_range(0x4000, 0x3000));
         assert!(manager.is_continuous_range(0x4000, 0x2000));
         assert!(!manager.is_continuous_range(0x4000, 0x3000));
+        assert_eq!(manager.max_continuous_range(0x4000, 0x3000), 0x2000);
         assert!(!manager.is_fully_mapped_range(0x4000, 0x4000));
         assert!(manager.is_fully_mapped_range(0x4000, 0));
         assert_eq!(
