@@ -430,7 +430,7 @@ if (MSVC AND ARCHITECTURE_x86_64)
     set_target_properties(eden_rust_memory_manager PROPERTIES IMPORTED_LOCATION "${EDEN_RUST_MM_LIBRARY}")
     add_dependencies(video_core eden_rust_memory_manager_build)
     target_compile_definitions(video_core PUBLIC EDEN_RUST_MEMORY_MANAGER=1)
-    target_link_libraries(video_core PRIVATE eden_rust_memory_manager bcrypt ws2_32 userenv advapi32 ntdll ole32 shell32 user32 dbghelp oleaut32 winmm)
+    target_link_libraries(video_core PRIVATE eden_rust_memory_manager synchronization bcrypt ws2_32 userenv advapi32 ntdll ole32 shell32 user32 dbghelp oleaut32 winmm)
 endif()
 
 target_link_libraries(video_core PUBLIC common)
