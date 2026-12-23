@@ -22,6 +22,10 @@ name = "eden-bitfield"
 version = "0.1.0"
 
 [[package]]
+name = "eden-free-region-manager"
+version = "0.1.0"
+
+[[package]]
 name = "eden-hex-util"
 version = "0.1.0"
 

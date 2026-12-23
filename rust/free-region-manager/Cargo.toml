@@ -1,0 +1,9 @@
+[package]
+name = "eden-free-region-manager"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "Thread-safe free address region manager ported from Eden common.memory"
+
+[lib]
+path = "src/lib.rs"
