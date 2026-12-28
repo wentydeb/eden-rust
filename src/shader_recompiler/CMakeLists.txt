@@ -194,6 +194,10 @@ add_library(shader_recompiler STATIC
     shader_info.h
     varying_state.h)
 
+if (MSVC AND ARCHITECTURE_x86_64)
+    target_compile_definitions(shader_recompiler PRIVATE EDEN_RUST_MAXWELL_DECODER=1)
+endif()
+
 if (ENABLE_OPENGL)
     target_sources(shader_recompiler PRIVATE
         backend/glasm/emit_glasm.cpp
