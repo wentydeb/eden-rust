@@ -952,3 +952,121 @@ pub extern "C" fn eden_rust_maxwell_has_flow_test(opcode: u32) -> u8 {
         None => 2,
     }
 }
+
+/// Find the newest stack entry with `token`, writing its raw Location offset.
+///
+/// # Safety
+/// When `entry_count` is nonzero, `entries` must point to that many contiguous
+/// `maxwell_control_flow::StackEntry` ABI records. `target_out` must be writable
+/// `u32` storage.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn eden_rust_maxwell_stack_peek(
+    entries: *const c_void,
+    entry_count: usize,
+    token: u32,
+    target_out: *mut u32,
+) -> u8 {
+    if target_out.is_null() || entry_count == 0 || entries.is_null() {
+        return 0;
+    }
+    // SAFETY: the caller guarantees a contiguous array with the documented ABI layout.
+    let entries = unsafe {
+        std::slice::from_raw_parts(
+            entries.cast::<maxwell_control_flow::StackEntry>(),
+            entry_count,
+        )
+    };
+    let Some(target) = maxwell_control_flow::stack_peek(entries, token) else {
+        return 0;
+    };
+    // SAFETY: caller promises `target_out` is valid writable storage.
+    unsafe { target_out.write(target) };
+    1
+}
+
+/// Return the number of stack entries retained by Remove, or usize::MAX for an invalid pointer.
+///
+/// # Safety
+/// When `entry_count` is nonzero, `entries` must point to that many contiguous
+/// `maxwell_control_flow::StackEntry` ABI records.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn eden_rust_maxwell_stack_remove_prefix_len(
+    entries: *const c_void,
+    entry_count: usize,
+    token: u32,
+) -> usize {
+    if entry_count == 0 {
+        return 0;
+    }
+    if entries.is_null() {
+        return usize::MAX;
+    }
+    // SAFETY: the caller guarantees a contiguous array with the documented ABI layout.
+    let entries = unsafe {
+        std::slice::from_raw_parts(
+            entries.cast::<maxwell_control_flow::StackEntry>(),
+            entry_count,
+        )
+    };
+    maxwell_control_flow::stack_remove_prefix_len(entries, token)
+}
+
+#[cfg(test)]
+mod maxwell_flow_ffi_tests {
+    use super::*;
+
+    #[test]
+    fn ffi_stack_helpers_match_latest_entry_and_remove_prefix() {
+        let entries = [
+            maxwell_control_flow::StackEntry {
+                token: 1,
+                target: 0x1008,
+            },
+            maxwell_control_flow::StackEntry {
+                token: 2,
+                target: 0x2014,
+            },
+            maxwell_control_flow::StackEntry {
+                token: 1,
+                target: 0x3008,
+            },
+        ];
+        let entries_ptr = entries.as_ptr().cast::<c_void>();
+        let mut target = 0;
+
+        assert_eq!(
+            unsafe { eden_rust_maxwell_stack_peek(entries_ptr, entries.len(), 1, &mut target) },
+            1
+        );
+        assert_eq!(target, 0x3008);
+        assert_eq!(
+            unsafe { eden_rust_maxwell_stack_remove_prefix_len(entries_ptr, entries.len(), 1) },
+            2
+        );
+        assert_eq!(
+            unsafe { eden_rust_maxwell_stack_remove_prefix_len(entries_ptr, entries.len(), 3) },
+            entries.len()
+        );
+    }
+
+    #[test]
+    fn ffi_stack_helpers_reject_null_buffers_without_panicking() {
+        let mut target = 0;
+        assert_eq!(
+            unsafe { eden_rust_maxwell_stack_peek(ptr::null(), 1, 1, &mut target) },
+            0
+        );
+        assert_eq!(
+            unsafe { eden_rust_maxwell_stack_remove_prefix_len(ptr::null(), 1, 1) },
+            usize::MAX
+        );
+        assert_eq!(
+            unsafe { eden_rust_maxwell_stack_peek(ptr::null(), 0, 1, &mut target) },
+            0
+        );
+        assert_eq!(
+            unsafe { eden_rust_maxwell_stack_remove_prefix_len(ptr::null(), 0, 1) },
+            0
+        );
+    }
+}

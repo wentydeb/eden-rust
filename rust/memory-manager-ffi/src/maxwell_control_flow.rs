@@ -2,6 +2,31 @@
 
 include!(concat!(env!("OUT_DIR"), "/maxwell_flow_opcodes.rs"));
 
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct StackEntry {
+    pub(super) token: u32,
+    pub(super) target: u32,
+}
+
+pub(super) fn stack_peek(entries: &[StackEntry], token: u32) -> Option<u32> {
+    entries
+        .iter()
+        .rev()
+        .find(|entry| entry.token == token)
+        .map(|entry| entry.target)
+}
+
+/// Return the prefix length before the most recent matching token.
+/// If absent, preserve the entire stack; the legacy C++ Remove path has undefined iterator
+/// behavior for a missing token, while its valid call sites always provide one.
+pub(super) fn stack_remove_prefix_len(entries: &[StackEntry], token: u32) -> usize {
+    entries
+        .iter()
+        .rposition(|entry| entry.token == token)
+        .unwrap_or(entries.len())
+}
+
 pub(super) fn opcode_token(opcode: u32) -> Option<u8> {
     match opcode {
         OP_SSY | OP_SYNC => Some(0),
@@ -76,5 +101,54 @@ mod tests {
             assert_eq!(has_flow_test(opcode), Some(false));
         }
         assert_eq!(has_flow_test(u32::MAX), None);
+    }
+
+    #[test]
+    fn stack_peek_selects_the_latest_matching_token_and_preserves_raw_location() {
+        let entries = [
+            StackEntry {
+                token: 2,
+                target: 0x1008,
+            },
+            StackEntry {
+                token: 4,
+                target: 0x2014,
+            },
+            StackEntry {
+                token: 2,
+                target: 0x3008,
+            },
+        ];
+
+        assert_eq!(stack_peek(&entries, 2), Some(0x3008));
+        assert_eq!(stack_peek(&entries, 4), Some(0x2014));
+        assert_eq!(stack_peek(&entries, 5), None);
+    }
+
+    #[test]
+    fn stack_remove_prefix_discards_latest_match_and_everything_above_it() {
+        let entries = [
+            StackEntry {
+                token: 0,
+                target: 0x1008,
+            },
+            StackEntry {
+                token: 1,
+                target: 0x2008,
+            },
+            StackEntry {
+                token: 0,
+                target: 0x3008,
+            },
+            StackEntry {
+                token: 2,
+                target: 0x4014,
+            },
+        ];
+
+        assert_eq!(stack_remove_prefix_len(&entries, 0), 2);
+        assert_eq!(stack_remove_prefix_len(&entries, 1), 1);
+        assert_eq!(stack_remove_prefix_len(&entries, 3), entries.len());
+        assert_eq!(stack_remove_prefix_len(&[], 0), 0);
     }
 }

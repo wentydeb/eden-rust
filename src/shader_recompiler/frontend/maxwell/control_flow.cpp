@@ -6,8 +6,10 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <optional>
 #include <string>
+#include <type_traits>
 #include <utility>
 
 #include <format>
@@ -24,6 +26,23 @@
 
 namespace Shader::Maxwell::Flow {
 namespace {
+#ifdef EDEN_RUST_MAXWELL_CONTROL_FLOW
+static_assert(std::is_standard_layout_v<StackEntry>);
+static_assert(sizeof(Token) == sizeof(std::uint32_t));
+static_assert(sizeof(Location) == sizeof(std::uint32_t));
+static_assert(sizeof(StackEntry) == sizeof(EdenRustMaxwellStackEntry));
+static_assert(offsetof(StackEntry, token) == offsetof(EdenRustMaxwellStackEntry, token));
+static_assert(offsetof(StackEntry, target) == offsetof(EdenRustMaxwellStackEntry, target));
+static_assert(static_cast<std::uint32_t>(Token::PLONGJMP) == 5);
+
+Location LocationFromRustOffset(std::uint32_t offset) {
+    if (offset % 8u == 4u) {
+        return Location{offset + 4u}.Virtual();
+    }
+    return Location{offset};
+}
+#endif
+
 struct Compare {
     bool operator()(const Block& lhs, Location rhs) const noexcept {
         return lhs.begin < rhs;
@@ -180,21 +199,45 @@ std::pair<Location, Stack> Stack::Pop(Token token) const {
 }
 
 std::optional<Location> Stack::Peek(Token token) const {
+#ifdef EDEN_RUST_MAXWELL_CONTROL_FLOW
+    std::uint32_t target{};
+    const auto* const rust_entries =
+        reinterpret_cast<const EdenRustMaxwellStackEntry*>(entries.data());
+    if (eden_rust_maxwell_stack_peek(rust_entries, entries.size(),
+                                     static_cast<std::uint32_t>(token), &target) == 0) {
+        return std::nullopt;
+    }
+    return LocationFromRustOffset(target);
+#else
     const auto it{std::find_if(entries.rbegin(), entries.rend(),
                                [token](const auto& entry) { return entry.token == token; })};
     if (it == entries.rend()) {
         return std::nullopt;
     }
     return it->target;
+#endif
 }
 
 Stack Stack::Remove(Token token) const {
+#ifdef EDEN_RUST_MAXWELL_CONTROL_FLOW
+    const auto* const rust_entries =
+        reinterpret_cast<const EdenRustMaxwellStackEntry*>(entries.data());
+    const std::size_t prefix_size = eden_rust_maxwell_stack_remove_prefix_len(
+        rust_entries, entries.size(), static_cast<std::uint32_t>(token));
+    if (prefix_size > entries.size()) {
+        throw LogicError("Invalid Rust Maxwell flow stack result");
+    }
+    Stack result;
+    result.entries.assign(entries.begin(), entries.begin() + prefix_size);
+    return result;
+#else
     const auto it{std::find_if(entries.rbegin(), entries.rend(),
                                [token](const auto& entry) { return entry.token == token; })};
     const auto pos{std::distance(entries.rbegin(), it)};
     Stack result;
     result.entries.insert(result.entries.end(), entries.begin(), entries.end() - pos - 1);
     return result;
+#endif
 }
 
 bool Block::Contains(Location pc) const noexcept {
