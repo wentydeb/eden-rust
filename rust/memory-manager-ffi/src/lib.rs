@@ -904,3 +904,28 @@ pub unsafe extern "C" fn eden_rust_play_time_total_seconds(
 pub extern "C" fn eden_rust_play_time_is_valid(total_seconds: u64) -> u8 {
     u8::from(play_time::is_play_time_valid(total_seconds))
 }
+
+mod watchpoint;
+
+/// Find the first watchpoint overlapping a memory access with a matching access mask.
+/// Returns `u32::MAX` when the pointer is null or no watchpoint matches.
+///
+/// # Safety
+/// When `watchpoint_count` is nonzero, `watchpoints` must point to that many contiguous
+/// C++ records with the layout asserted by the caller and valid `u64, u64, u8` fields.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn eden_rust_match_watchpoint(
+    watchpoints: *const watchpoint::DebugWatchpoint,
+    watchpoint_count: u32,
+    address: u64,
+    size: u64,
+    access_type: u8,
+) -> u32 {
+    if watchpoints.is_null() || watchpoint_count == 0 {
+        return u32::MAX;
+    }
+    // SAFETY: the caller promises a valid contiguous array for the supplied count.
+    let watchpoints = unsafe { std::slice::from_raw_parts(watchpoints, watchpoint_count as usize) };
+    watchpoint::matching_watchpoint_index(watchpoints, address, size, access_type)
+        .map_or(u32::MAX, |index| index as u32)
+}

@@ -3,11 +3,17 @@
 // SPDX-FileCopyrightText: Copyright 2018 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <cstddef>
+#include <type_traits>
+
 #include "common/logging.h"
 #include "core/arm/arm_interface.h"
 #include "core/arm/debug.h"
 #include "core/core.h"
 #include "core/hle/kernel/k_process.h"
+#ifdef EDEN_RUST_MEMORY_MANAGER
+#include "core/arm/rust_watchpoint_ffi.h"
+#endif
 
 namespace Core {
 
@@ -49,6 +55,23 @@ const Kernel::DebugWatchpoint* ArmInterface::MatchingWatchpoint(
         return nullptr;
     }
 
+#ifdef EDEN_RUST_MEMORY_MANAGER
+    static_assert(std::is_standard_layout_v<Kernel::DebugWatchpoint>);
+    static_assert(sizeof(Kernel::KProcessAddress) == sizeof(std::uint64_t));
+    static_assert(offsetof(Kernel::DebugWatchpoint, start_address) == 0);
+    static_assert(offsetof(Kernel::DebugWatchpoint, end_address) == 8);
+    static_assert(offsetof(Kernel::DebugWatchpoint, type) == 16);
+    static_assert(alignof(Kernel::DebugWatchpoint) == alignof(std::uint64_t));
+    static_assert(sizeof(Kernel::DebugWatchpoint) == 24);
+
+    const auto index = eden_rust_match_watchpoint(
+        m_watchpoints->data(), static_cast<std::uint32_t>(m_watchpoints->size()), addr, size,
+        static_cast<std::uint8_t>(access_type));
+    if (index >= static_cast<std::uint32_t>(m_watchpoints->size())) {
+        return nullptr;
+    }
+    return &(*m_watchpoints)[index];
+#else
     const u64 start_address{addr};
     const u64 end_address{addr + size};
 
@@ -69,6 +92,7 @@ const Kernel::DebugWatchpoint* ArmInterface::MatchingWatchpoint(
     }
 
     return nullptr;
+#endif
 }
 
 } // namespace Core
