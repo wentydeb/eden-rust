@@ -8,6 +8,9 @@
 #include "common/logging.h"
 #include "core/arm/dynarmic/arm_dynarmic_32.h"
 #include "core/arm/dynarmic/dynarmic_cp15.h"
+#ifdef EDEN_RUST_CP15_CLASSIFIER
+#include "core/arm/dynarmic/rust_cp15_ffi.h"
+#endif
 #include "core/core.h"
 #include "core/core_timing.h"
 
@@ -44,49 +47,75 @@ std::optional<Callback> DynarmicCP15::CompileInternalOperation(bool two, unsigne
 
 CallbackOrAccessOneWord DynarmicCP15::CompileSendOneWord(bool two, unsigned opc1, CoprocReg CRn,
                                                          CoprocReg CRm, unsigned opc2) {
-    if (!two && CRn == CoprocReg::C7 && opc1 == 0 && CRm == CoprocReg::C5 && opc2 == 4) {
+    bool flush_prefetch_buffer;
+    bool data_sync_barrier;
+    bool data_memory_barrier;
+    bool thread_uprw;
+#ifdef EDEN_RUST_CP15_CLASSIFIER
+    static_assert(static_cast<std::uint32_t>(CoprocReg::C0) == 0);
+    static_assert(static_cast<std::uint32_t>(CoprocReg::C5) == 5);
+    static_assert(static_cast<std::uint32_t>(CoprocReg::C7) == 7);
+    static_assert(static_cast<std::uint32_t>(CoprocReg::C10) == 10);
+    static_assert(static_cast<std::uint32_t>(CoprocReg::C13) == 13);
+    const auto operation = eden_rust_cp15_classify_send_one_word(
+        static_cast<std::uint8_t>(two), opc1, static_cast<std::uint32_t>(CRn),
+        static_cast<std::uint32_t>(CRm), opc2);
+    flush_prefetch_buffer = operation == EDEN_RUST_CP15_FLUSH_PREFETCH;
+    data_sync_barrier = operation == EDEN_RUST_CP15_DATA_SYNC_BARRIER;
+    data_memory_barrier = operation == EDEN_RUST_CP15_DATA_MEMORY_BARRIER;
+    thread_uprw = operation == EDEN_RUST_CP15_THREAD_UPRW;
+#else
+    flush_prefetch_buffer = !two && CRn == CoprocReg::C7 && opc1 == 0 && CRm == CoprocReg::C5 &&
+                           opc2 == 4;
+    data_sync_barrier = !two && CRn == CoprocReg::C7 && opc1 == 0 && CRm == CoprocReg::C10 &&
+                        opc2 == 4;
+    data_memory_barrier = !two && CRn == CoprocReg::C7 && opc1 == 0 && CRm == CoprocReg::C10 &&
+                          opc2 == 5;
+    thread_uprw = !two && CRn == CoprocReg::C13 && opc1 == 0 && CRm == CoprocReg::C0 && opc2 == 2;
+#endif
+
+    if (flush_prefetch_buffer) {
         // CP15_FLUSH_PREFETCH_BUFFER
         // This is a dummy write, we ignore the value written here.
         return &dummy_value;
     }
 
-    if (!two && CRn == CoprocReg::C7 && opc1 == 0 && CRm == CoprocReg::C10) {
-        switch (opc2) {
-        case 4:
-            // CP15_DATA_SYNC_BARRIER
-            return Callback{
-                [](void*, std::uint32_t, std::uint32_t) -> std::uint64_t {
+    if (data_sync_barrier) {
+        // CP15_DATA_SYNC_BARRIER
+        return Callback{
+            [](void*, std::uint32_t, std::uint32_t) -> std::uint64_t {
 #if defined(_MSC_VER) && defined(ARCHITECTURE_x86_64)
-                    _mm_mfence();
-                    _mm_lfence();
+                _mm_mfence();
+                _mm_lfence();
 #elif defined(_MSC_VER) && defined(ARCHITECTURE_arm64)
-                    _Memory_barrier();
+                _Memory_barrier();
 #else
-                    __sync_synchronize();
+                __sync_synchronize();
 #endif
-                    return 0;
-                },
-                std::nullopt,
-            };
-        case 5:
-            // CP15_DATA_MEMORY_BARRIER
-            return Callback{
-                [](void*, std::uint32_t, std::uint32_t) -> std::uint64_t {
-#if defined(_MSC_VER) && defined(ARCHITECTURE_x86_64)
-                    _mm_mfence();
-#elif defined(_MSC_VER) && defined(ARCHITECTURE_arm64)
-                    _Memory_barrier();
-#else
-                    __sync_synchronize();
-#endif
-                    return 0;
-                },
-                std::nullopt,
-            };
-        }
+                return 0;
+            },
+            std::nullopt,
+        };
     }
 
-    if (!two && CRn == CoprocReg::C13 && opc1 == 0 && CRm == CoprocReg::C0 && opc2 == 2) {
+    if (data_memory_barrier) {
+        // CP15_DATA_MEMORY_BARRIER
+        return Callback{
+            [](void*, std::uint32_t, std::uint32_t) -> std::uint64_t {
+#if defined(_MSC_VER) && defined(ARCHITECTURE_x86_64)
+                _mm_mfence();
+#elif defined(_MSC_VER) && defined(ARCHITECTURE_arm64)
+                _Memory_barrier();
+#else
+                __sync_synchronize();
+#endif
+                return 0;
+            },
+            std::nullopt,
+        };
+    }
+
+    if (thread_uprw) {
         // CP15_THREAD_UPRW
         return &uprw;
     }

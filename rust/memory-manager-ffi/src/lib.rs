@@ -1070,3 +1070,16 @@ mod maxwell_flow_ffi_tests {
         );
     }
 }
+
+mod arm_cp15;
+
+#[unsafe(no_mangle)]
+pub extern "C" fn eden_rust_cp15_classify_send_one_word(
+    two: u8,
+    opc1: u32,
+    crn: u32,
+    crm: u32,
+    opc2: u32,
+) -> u8 {
+    arm_cp15::classify_send_one_word(two, opc1, crn, crm, opc2)
+}
