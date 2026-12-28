@@ -195,7 +195,9 @@ add_library(shader_recompiler STATIC
     varying_state.h)
 
 if (MSVC AND ARCHITECTURE_x86_64)
-    target_compile_definitions(shader_recompiler PRIVATE EDEN_RUST_MAXWELL_DECODER=1)
+    target_compile_definitions(shader_recompiler PRIVATE
+        EDEN_RUST_MAXWELL_DECODER=1
+        EDEN_RUST_MAXWELL_CONTROL_FLOW=1)
 endif()
 
 if (ENABLE_OPENGL)

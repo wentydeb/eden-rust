@@ -929,3 +929,26 @@ pub unsafe extern "C" fn eden_rust_match_watchpoint(
     watchpoint::matching_watchpoint_index(watchpoints, address, size, access_type)
         .map_or(u32::MAX, |index| index as u32)
 }
+mod maxwell_control_flow;
+
+/// Map a Maxwell opcode ordinal to its control-flow stack token, or 255 if invalid.
+#[unsafe(no_mangle)]
+pub extern "C" fn eden_rust_maxwell_opcode_token(opcode: u32) -> u8 {
+    maxwell_control_flow::opcode_token(opcode).unwrap_or(u8::MAX)
+}
+
+/// Return one when the opcode has an absolute jump target, otherwise zero.
+#[unsafe(no_mangle)]
+pub extern "C" fn eden_rust_maxwell_is_absolute_jump(opcode: u32) -> u8 {
+    u8::from(maxwell_control_flow::is_absolute_jump(opcode))
+}
+
+/// Return zero/one for false/true and two when the opcode is not a supported branch.
+#[unsafe(no_mangle)]
+pub extern "C" fn eden_rust_maxwell_has_flow_test(opcode: u32) -> u8 {
+    match maxwell_control_flow::has_flow_test(opcode) {
+        Some(false) => 0,
+        Some(true) => 1,
+        None => 2,
+    }
+}

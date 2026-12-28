@@ -18,6 +18,9 @@
 #include "shader_recompiler/frontend/maxwell/decode.h"
 #include "shader_recompiler/frontend/maxwell/indirect_branch_table_track.h"
 #include "shader_recompiler/frontend/maxwell/location.h"
+#ifdef EDEN_RUST_MAXWELL_CONTROL_FLOW
+#include "shader_recompiler/frontend/maxwell/rust_control_flow_ffi.h"
+#endif
 
 namespace Shader::Maxwell::Flow {
 namespace {
@@ -70,6 +73,17 @@ void Split(Block* old_block, Block* new_block, Location pc) {
 }
 
 Token OpcodeToken(Opcode opcode) {
+#ifdef EDEN_RUST_MAXWELL_CONTROL_FLOW
+    switch (eden_rust_maxwell_opcode_token(static_cast<u32>(opcode))) {
+    case 0: return Token::SSY;
+    case 1: return Token::PBK;
+    case 2: return Token::PEXIT;
+    case 3: return Token::PRET;
+    case 4: return Token::PCNT;
+    case 5: return Token::PLONGJMP;
+    default: throw InvalidArgument("{}", opcode);
+    }
+#else
     switch (opcode) {
     case Opcode::PBK:
     case Opcode::BRK:
@@ -93,9 +107,13 @@ Token OpcodeToken(Opcode opcode) {
     default:
         throw InvalidArgument("{}", opcode);
     }
+#endif
 }
 
 bool IsAbsoluteJump(Opcode opcode) {
+#ifdef EDEN_RUST_MAXWELL_CONTROL_FLOW
+    return eden_rust_maxwell_is_absolute_jump(static_cast<u32>(opcode)) != 0;
+#else
     switch (opcode) {
     case Opcode::JCAL:
     case Opcode::JMP:
@@ -104,9 +122,17 @@ bool IsAbsoluteJump(Opcode opcode) {
     default:
         return false;
     }
+#endif
 }
 
 bool HasFlowTest(Opcode opcode) {
+#ifdef EDEN_RUST_MAXWELL_CONTROL_FLOW
+    switch (eden_rust_maxwell_has_flow_test(static_cast<u32>(opcode))) {
+    case 0: return false;
+    case 1: return true;
+    default: throw InvalidArgument("Invalid branch {}", opcode);
+    }
+#else
     switch (opcode) {
     case Opcode::BRA:
     case Opcode::BRX:
@@ -126,6 +152,7 @@ bool HasFlowTest(Opcode opcode) {
     default:
         throw InvalidArgument("Invalid branch {}", opcode);
     }
+#endif
 }
 
 std::string NameOf(const Block& block) {

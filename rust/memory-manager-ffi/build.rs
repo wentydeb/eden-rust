@@ -1,5 +1,10 @@
 use std::{env, fs, path::PathBuf};
 
+const FLOW_OPCODES: &[&str] = &[
+    "PBK", "BRK", "PCNT", "CONT", "PEXIT", "EXIT", "PLONGJMP", "LONGJMP", "PRET", "RET", "CAL",
+    "SSY", "SYNC", "JCAL", "JMP", "JMX", "BRA", "BRX", "KIL",
+];
+
 fn main() {
     let manifest_dir = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("manifest dir"));
     let maxwell_inc = manifest_dir.join("../../src/shader_recompiler/frontend/maxwell/maxwell.inc");
@@ -8,6 +13,7 @@ fn main() {
     let source = fs::read_to_string(&maxwell_inc)
         .unwrap_or_else(|error| panic!("failed to read {}: {error}", maxwell_inc.display()));
     let mut patterns = Vec::new();
+    let mut opcode_names = Vec::new();
 
     for (line_index, line) in source.lines().enumerate() {
         let line = line.trim();
@@ -53,6 +59,7 @@ fn main() {
             bit_count += 1;
         }
         assert_eq!(bit_count, 16, "expected 16 encoding bits for {name}");
+        opcode_names.push(name.to_owned());
         patterns.push((mask, value, patterns.len() as u32));
     }
 
@@ -65,7 +72,19 @@ fn main() {
     }
     generated.push_str("];\n");
 
-    let output =
-        PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR")).join("maxwell_patterns.rs");
-    fs::write(output, generated).expect("write generated Maxwell patterns");
+    let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
+    fs::write(out_dir.join("maxwell_patterns.rs"), generated)
+        .expect("write generated Maxwell patterns");
+
+    let mut flow_opcodes =
+        String::from("// Generated from src/shader_recompiler/frontend/maxwell/maxwell.inc.\n");
+    for name in FLOW_OPCODES {
+        let ordinal = opcode_names
+            .iter()
+            .position(|candidate| candidate == name)
+            .unwrap_or_else(|| panic!("missing Maxwell flow opcode {name}"));
+        flow_opcodes.push_str(&format!("pub(super) const OP_{name}: u32 = {ordinal};\n"));
+    }
+    fs::write(out_dir.join("maxwell_flow_opcodes.rs"), flow_opcodes)
+        .expect("write generated Maxwell flow opcodes");
 }
