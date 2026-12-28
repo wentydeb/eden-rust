@@ -424,12 +424,14 @@ if (MSVC AND ARCHITECTURE_x86_64)
             --package eden-memory-manager-ffi --release --target x86_64-pc-windows-msvc
         WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
         DEPENDS ${EDEN_RUST_MM_SOURCES} "${EDEN_RUST_MM_MANIFEST}" "${PROJECT_SOURCE_DIR}/rust/Cargo.lock"
+            "${PROJECT_SOURCE_DIR}/src/shader_recompiler/frontend/maxwell/maxwell.inc"
         VERBATIM)
     add_custom_target(eden_rust_memory_manager_build DEPENDS "${EDEN_RUST_MM_LIBRARY}")
     add_library(eden_rust_memory_manager STATIC IMPORTED GLOBAL)
     set_target_properties(eden_rust_memory_manager PROPERTIES IMPORTED_LOCATION "${EDEN_RUST_MM_LIBRARY}")
     add_dependencies(video_core eden_rust_memory_manager_build)
     target_compile_definitions(video_core PUBLIC EDEN_RUST_MEMORY_MANAGER=1)
+    target_compile_definitions(shader_recompiler PRIVATE EDEN_RUST_MAXWELL_DECODER=1)
     target_link_libraries(video_core PRIVATE eden_rust_memory_manager synchronization bcrypt ws2_32 userenv advapi32 ntdll ole32 shell32 user32 dbghelp oleaut32 winmm)
 endif()
 

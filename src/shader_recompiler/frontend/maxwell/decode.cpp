@@ -14,11 +14,15 @@
 #include "shader_recompiler/exception.h"
 #include "shader_recompiler/frontend/maxwell/decode.h"
 #include "shader_recompiler/frontend/maxwell/opcodes.h"
+#ifdef EDEN_RUST_MAXWELL_DECODER
+#include "shader_recompiler/frontend/maxwell/rust_decoder_ffi.h"
+#endif
 
 import common.types;
 
 namespace Shader::Maxwell {
 
+#ifndef EDEN_RUST_MAXWELL_DECODER
 consteval std::pair<u64, u64> MaskValueFromEncoding(const char data[20]) noexcept {
     u64 mask = 0, value = 0, bit = u64(1) << 63;
     for (int i = 0; i < 20; ++i)
@@ -40,13 +44,20 @@ consteval std::pair<u64, u64> MaskValueFromEncoding(const char data[20]) noexcep
         }
     return { mask, value };
 }
+#endif
 
 Opcode Decode(u64 insn) {
+#ifdef EDEN_RUST_MAXWELL_DECODER
+    if (const std::uint32_t decoded = eden_rust_maxwell_decode(insn); decoded != UINT32_MAX) {
+        return static_cast<Opcode>(decoded);
+    }
+#else
 #define INST(name, cute, encode) \
     if (auto const p = MaskValueFromEncoding(encode); (insn & p.first) == p.second) \
         return Opcode::name;
 #include "maxwell.inc"
 #undef INST
+#endif
     ASSERT_MSG(false, "Invalid insn {:#016x}", insn);
     return Opcode::NOP;
 }

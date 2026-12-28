@@ -841,3 +841,12 @@ mod tests {
         unsafe { eden_rust_mm_destroy(handle) };
     }
 }
+
+mod maxwell_decode;
+
+/// Decode one Maxwell GPU instruction to its ordinal in `maxwell.inc`.
+/// Returns `u32::MAX` when no encoding matches.
+#[unsafe(no_mangle)]
+pub extern "C" fn eden_rust_maxwell_decode(instruction: u64) -> u32 {
+    maxwell_decode::decode(instruction).unwrap_or(u32::MAX)
+}
