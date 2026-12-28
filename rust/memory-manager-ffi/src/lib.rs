@@ -850,3 +850,57 @@ mod maxwell_decode;
 pub extern "C" fn eden_rust_maxwell_decode(instruction: u64) -> u32 {
     maxwell_decode::decode(instruction).unwrap_or(u32::MAX)
 }
+
+mod play_time;
+
+/// Split a stored play-time duration into total hours and minute/second remainders.
+/// Returns zero when any output pointer is null.
+///
+/// # Safety
+/// Every non-null output pointer must be valid, correctly aligned, and writable for one value.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn eden_rust_play_time_split(
+    total_seconds: u64,
+    hours_out: *mut u64,
+    minutes_out: *mut u32,
+    seconds_out: *mut u32,
+) -> u8 {
+    if hours_out.is_null() || minutes_out.is_null() || seconds_out.is_null() {
+        return 0;
+    }
+    let (hours, minutes, seconds) = play_time::split_play_time(total_seconds);
+    // SAFETY: all three output pointers were checked for null and are caller-owned output slots.
+    unsafe {
+        hours_out.write(hours);
+        minutes_out.write(minutes);
+        seconds_out.write(seconds);
+    }
+    1
+}
+
+/// Combine the three values from the Qt spin boxes into seconds.
+/// Returns zero when the output pointer is null.
+///
+/// # Safety
+/// A non-null output pointer must be valid, correctly aligned, and writable for one `u64` value.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn eden_rust_play_time_total_seconds(
+    hours: u32,
+    minutes: u32,
+    seconds: u32,
+    total_seconds_out: *mut u64,
+) -> u8 {
+    if total_seconds_out.is_null() {
+        return 0;
+    }
+    // SAFETY: the output pointer was checked for null and is a caller-owned output slot.
+    unsafe {
+        total_seconds_out.write(play_time::total_play_time_seconds(hours, minutes, seconds));
+    }
+    1
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn eden_rust_play_time_is_valid(total_seconds: u64) -> u8 {
+    u8::from(play_time::is_play_time_valid(total_seconds))
+}
